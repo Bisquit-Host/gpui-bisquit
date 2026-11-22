@@ -73,6 +73,10 @@ struct IosTextSystemState {
     font_ids_by_postscript_name: HashMap<String, FontId>,
     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
     postscript_names_by_font_id: HashMap<FontId, String>,
+    /// Each font at each size a line has been laid out at, keyed by the size's
+    /// bits. CoreText keeps the caches it builds for shaping on the font
+    /// object, so a font made afresh for every line rebuilt them every line.
+    sized_fonts: HashMap<(FontId, u32), CTFont>,
 }
 
 impl IosTextSystem {
@@ -85,6 +89,7 @@ impl IosTextSystem {
             font_ids_by_postscript_name: HashMap::default(),
             font_ids_by_font_key: HashMap::default(),
             postscript_names_by_font_id: HashMap::default(),
+            sized_fonts: HashMap::default(),
         }))
     }
 }
@@ -328,6 +333,25 @@ impl IosTextSystemState {
         }
     }
 
+    /// The native font for `font_id` at `font_size`, made once and kept.
+    fn sized_font(&mut self, font_id: FontId, font_size: Pixels) -> CTFont {
+        // Sizes can animate, and every size a font is drawn at would otherwise
+        // be kept for good.
+        const MAX_SIZED_FONTS: usize = 1024;
+        let key = (font_id, font_size.as_f32().to_bits());
+        if let Some(font) = self.sized_fonts.get(&key) {
+            return font.clone();
+        }
+        if self.sized_fonts.len() >= MAX_SIZED_FONTS {
+            self.sized_fonts.clear();
+        }
+        let font = self.fonts[font_id.0]
+            .native_font()
+            .clone_with_font_size(font_size.into());
+        self.sized_fonts.insert(key, font.clone());
+        font
+    }
+
     fn is_emoji(&self, font_id: FontId) -> bool {
         self.postscript_names_by_font_id
             .get(&font_id)
@@ -457,9 +481,7 @@ impl IosTextSystemState {
 
                 let length = utf16_end - utf16_start;
                 let cf_range = CFRange::init(utf16_start, length);
-                let font = &self.fonts[run.font_id.0];
-
-                let font_metrics = font.metrics();
+                let font_metrics = self.fonts[run.font_id.0].metrics();
                 let font_scale = font_size.as_f32() / font_metrics.units_per_em as f32;
                 max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
                 max_descent = max_descent.max(-font_metrics.descent * font_scale);
@@ -473,7 +495,7 @@ impl IosTextSystemState {
                     string.set_attribute(
                         cf_range,
                         kCTFontAttributeName,
-                        &font.native_font().clone_with_font_size(font_size.into()),
+                        &self.sized_font(run.font_id, font_size),
                     );
                 }
                 break_ligature = !break_ligature;
