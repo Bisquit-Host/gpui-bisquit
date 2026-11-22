@@ -207,9 +207,9 @@ pub(crate) fn carry_paint_records(
                 .cloned(),
         );
     }
-    next.tab_stops.replay(
-        &mut rendered.tab_stops.insertion_history
-            [range.start.tab_handle_index..range.end.tab_handle_index],
+    next.tab_stops.replay_from(
+        &mut rendered.tab_stops,
+        range.start.tab_handle_index..range.end.tab_handle_index,
     );
     crate::fast::a11y::reuse_paint(window, range);
     // The debug records only exist in test builds, so their carry takes its

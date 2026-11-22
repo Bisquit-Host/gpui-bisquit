@@ -214,6 +214,13 @@ impl TabStopMap {
         self.index.get_mut().take();
     }
 
+    /// [`Self::replay`] of the stretch `range` of `from`'s history. `from`
+    /// forgets the order it built: the handles it would look up have gone.
+    pub(crate) fn replay_from(&mut self, from: &mut TabStopMap, range: std::ops::Range<usize>) {
+        self.replay(&mut from.insertion_history[range]);
+        from.index.get_mut().take();
+    }
+
     pub fn paint_index(&self) -> usize {
         self.insertion_history.len()
     }
