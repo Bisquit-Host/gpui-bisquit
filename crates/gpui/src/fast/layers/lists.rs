@@ -2075,16 +2075,24 @@ pub(crate) fn end_list(
     let viewport = frame.viewport;
 
     // The rows the layer holds stay where they are only if the first row
-    // shown lies at a whole number of device pixels from where the layer
-    // holds it, and every row it holds is as tall as the list measures it;
-    // and, once the rows around it are placed, if each row it keeps lands on
-    // the pixels it would painted afresh (see [`held_rows_land_alike`]).
+    // shown that it holds lies at a whole number of device pixels from where
+    // the layer holds it, and every row it holds is as tall as the list
+    // measures it; and, once the rows around it are placed, if each row it
+    // keeps lands on the pixels it would painted afresh (see
+    // [`held_rows_land_alike`]). Scrolled back, the first row shown is new
+    // and those below it are held.
     let mut translation = None;
+    let reference = rows.rows.range(anchor..).next().and_then(|(row, held)| {
+        let top = row_top(anchor, anchor_origin.y, *row, |row| {
+            row_height(state, &rows.rows, row, scale_factor)
+        })?;
+        (top < viewport.bottom()).then_some((held, top))
+    });
     if frame.mode == Mode::Extend
-        && let Some(held) = rows.rows.get(&anchor)
+        && let Some((held, top)) = reference
     {
         let x = anchor_origin.x.0 * scale_factor - held.slot.origin.x.0;
-        let y = anchor_origin.y.0 * scale_factor - held.slot.origin.y.0;
+        let y = top.0 * scale_factor - held.slot.origin.y.0;
         let whole = |value: f32| (value - value.round()).abs() < 0.01;
         let heights_hold = rows.rows.iter().all(|(row, held)| {
             let mut cursor = state.items.cursor::<crate::Count>(());
