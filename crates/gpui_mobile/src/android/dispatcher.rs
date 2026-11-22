@@ -76,9 +76,27 @@ struct libc_looper_opaque {
 
 type BoxedTask = Box<dyn FnOnce() + Send + 'static>;
 
+/// A queued task. GPUI's runnables are already one pointer, so they are
+/// queued as they are instead of in a boxed closure.
+enum Task {
+    Runnable(RunnableVariant),
+    Closure(BoxedTask),
+}
+
+impl Task {
+    fn run(self) {
+        match self {
+            Task::Runnable(runnable) => {
+                runnable.run();
+            }
+            Task::Closure(f) => f(),
+        }
+    }
+}
+
 /// Shared state between the dispatcher and the looper callback.
 struct MainQueue {
-    tasks: VecDeque<BoxedTask>,
+    tasks: VecDeque<Task>,
     /// Write end of the wake pipe.
     write_fd: RawFd,
 }
@@ -87,12 +105,12 @@ struct MainQueue {
 
 /// A minimal fixed-size thread-pool for background tasks.
 struct ThreadPool {
-    sender: std::sync::mpsc::Sender<BoxedTask>,
+    sender: std::sync::mpsc::Sender<Task>,
 }
 
 impl ThreadPool {
     fn new(threads: usize) -> Self {
-        let (sender, receiver) = std::sync::mpsc::channel::<BoxedTask>();
+        let (sender, receiver) = std::sync::mpsc::channel::<Task>();
         let receiver = Arc::new(Mutex::new(receiver));
 
         for i in 0..threads {
@@ -106,7 +124,7 @@ impl ThreadPool {
                             lock.recv()
                         };
                         match task {
-                            Ok(f) => f(),
+                            Ok(task) => task.run(),
                             Err(_) => break, // channel closed
                         }
                     }
@@ -117,7 +135,7 @@ impl ThreadPool {
         ThreadPool { sender }
     }
 
-    fn dispatch(&self, task: BoxedTask) {
+    fn dispatch(&self, task: Task) {
         // If the pool is shutting down the send will fail silently.
         let _ = self.sender.send(task);
     }
@@ -127,7 +145,7 @@ impl ThreadPool {
 
 struct DelayedTask {
     due: Instant,
-    task: BoxedTask,
+    task: Task,
 }
 
 // ── AndroidDispatcher ─────────────────────────────────────────────────────────
@@ -258,7 +276,7 @@ impl AndroidDispatcher {
         }
         let mut q = self.main_queue.lock();
         let needs_wake = q.tasks.is_empty();
-        q.tasks.push_back(Box::new(f));
+        q.tasks.push_back(Task::Closure(Box::new(f)));
         if needs_wake {
             wake_pipe(q.write_fd);
         }
@@ -272,7 +290,7 @@ impl AndroidDispatcher {
         if self.shutdown.load(Ordering::Relaxed) {
             return;
         }
-        self.pool.dispatch(Box::new(f));
+        self.pool.dispatch(Task::Closure(Box::new(f)));
     }
 
     /// Enqueue a task on the **background** thread-pool after `delay`.
@@ -291,7 +309,7 @@ impl AndroidDispatcher {
             index,
             DelayedTask {
                 due,
-                task: Box::new(f),
+                task: Task::Closure(Box::new(f)),
             },
         );
         drop(delayed);
@@ -340,7 +358,7 @@ impl AndroidDispatcher {
                 q.tasks.pop_front()
             };
             match task {
-                Some(f) => f(),
+                Some(task) => task.run(),
                 None => break,
             }
         }
@@ -436,7 +454,7 @@ unsafe extern "C" fn looper_callback(fd: RawFd, _events: i32, data: *mut std::ff
             q.tasks.pop_front()
         };
         match task {
-            Some(f) => f(),
+            Some(task) => task.run(),
             None => break,
         }
     }
@@ -529,9 +547,7 @@ impl PlatformDispatcher for AndroidDispatcher {
         // All non-realtime background tasks go to the thread-pool.
         // Priority-based scheduling is not yet implemented; all tasks are
         // treated equally by the pool.
-        self.pool.dispatch(Box::new(move || {
-            runnable.run();
-        }));
+        self.pool.dispatch(Task::Runnable(runnable));
     }
 
     fn dispatch_on_main_thread(&self, runnable: RunnableVariant, _priority: Priority) {
@@ -540,9 +556,7 @@ impl PlatformDispatcher for AndroidDispatcher {
         }
         let mut q = self.main_queue.lock();
         let needs_wake = q.tasks.is_empty();
-        q.tasks.push_back(Box::new(move || {
-            runnable.run();
-        }));
+        q.tasks.push_back(Task::Runnable(runnable));
         if needs_wake {
             wake_pipe(q.write_fd);
         }
@@ -560,9 +574,7 @@ impl PlatformDispatcher for AndroidDispatcher {
             index,
             DelayedTask {
                 due,
-                task: Box::new(move || {
-                    runnable.run();
-                }),
+                task: Task::Runnable(runnable),
             },
         );
         drop(delayed);
@@ -601,9 +613,9 @@ mod tests {
 
         for _ in 0..10 {
             let c = Arc::clone(&counter);
-            pool.dispatch(Box::new(move || {
+            pool.dispatch(Task::Closure(Box::new(move || {
                 c.fetch_add(1, Ordering::Relaxed);
-            }));
+            })));
         }
 
         // Give threads time to process.
