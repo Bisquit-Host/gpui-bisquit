@@ -202,6 +202,32 @@ yet run on a device):
   every primitive and paint operation; they are 168 bytes again.
 - `crates/gpui_mobile/src/ios/window.rs`: typed text is no longer logged.
 
+Platform layer pass, 2026-11-22 (compile checks for Android and iOS only; not
+run on a device):
+
+- `crates/gpui_mobile/src/android/platform.rs`: `flush_main_thread_tasks` runs
+  the queued GPUI tasks without the platform lock. The render loop calls it
+  after handling touches and keys, and a task that reached the platform
+  (clipboard, displays, executors) locked the same mutex again.
+- `android/dispatcher.rs`: GPUI runnables are queued as they are, not in a
+  boxed closure: one allocation fewer per task, timer and wake.
+- `android/host.rs`: a posted command wakes the render thread only when the
+  queue was empty; the drain that follows the first wake takes them all. An
+  N-finger `MotionEvent` cost N `ALooper_wake` calls.
+- `android/frame_source.rs`, `jni.rs`: `gpuiRequestVsync` is looked up once per
+  host activity instead of on every frame request.
+- `crates/gpui_mobile/src/ios`: builds against the current gpui again
+  (`platform_info`, `WgpuContext::new`'s surface config). One-finger touches
+  skip the `NSArray` copy, keys and typed text are no longer logged, a line is
+  laid out with a `CTFont` made once per size, and `NSString`s are built by
+  length (`stringWithUTF8String:` read past the end of a Rust string).
+
+Left for a device: ignoring vsyncs Rust did not ask for while a finger rests
+(it changes pacing), and skipping `gpuiRequestVsync` while a finger is down.
+In the app, `host.rs`'s `wake()` forces a full render for every pinch and
+back-gesture sample, and `MainActivity` drops the historical samples of each
+`MotionEvent`.
+
 The app vendors the Java half of rustls-platform-verifier 0.7.1 in
 `android/app/src/main/java/org/rustls/platformverifier`, with the AAR's network
 security config. Its revocation check built `PKIXBuilderParameters` from the

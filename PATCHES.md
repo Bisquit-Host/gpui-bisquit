@@ -39,6 +39,63 @@ files conflicted.
   sits in the lock that takes the display link's signal, before that request.
 - `script/upstream-allowlist`: the `gpui/src/window.rs` entry lists both sides.
 
+### Performance pass (2026-11-22)
+
+One commit per fix, after the merge of `c58d957`. Measured with the headless
+`gpui_perf` harness (retention on, 200 frames, instructions the main thread
+retires per frame): its 66 scenarios went from 774.7M to 694.6M instructions
+(-10.3%) and from 212.9k to 186.5k allocations (-12.4%) a frame in total, with
+every scenario painting the same frames (`--verify --retention both`). The
+renderers and the platform text systems are outside that harness and were
+measured with throwaway probes on macOS; nothing here has run on Windows,
+Linux or a phone.
+
+- Scenes with a rounded `overflow_hidden` box are compiled into the scenes
+  the last frame used (`fast/rounded_clip_scene.rs`), and the root is filled
+  without copying its primitives into paint operations it drops. form-hover
+  -50%, form-idle -44%, form-typing -37%.
+- A list's scroll layer is demoted when it is painted or rendered again on 15
+  of the last 16 frames (`fast/layers/policy.rs`): such a frame paints the rows
+  into the layer and then replays them. list-variable-scroll -46%, list-select
+  -32%, workspace-scroll -21%. List layers keep rows without tile hashes, and
+  keep held rows when the first row shown is new.
+- The bounds tree replays past bounds inserted or taken out since the last
+  frame, with a search budget in proportion to that frame
+  (`fast/bounds_tree.rs`). list-uniform-scroll -16%. terminal-output pays
+  about 5% for the budget.
+- A built path is keyed without formatting its options, and a painted path is
+  scaled in place. paths-still-holes -37%.
+- Layout: the window's layout engine is boxed and a text leaf's layout no
+  longer moves it out of the window; a node's style is fingerprinted in one
+  hash round per length; a reused node is looked up once.
+- Retained views: a spliced view records element states in the order they are
+  accessed (it hashed every state of a nested view each frame), sizes its
+  layout snapshot once, and moves a reused view's tab stops instead of cloning
+  their focus handles. focusable-cells -12%.
+- Smaller ones: plain text's run made in place, a div's children spilled to
+  the heap once, the event arena cleared without allocating, timers polled
+  where they are woken instead of on the background pool, `img` sources kept
+  as shared strings and not parsed as URLs, images outside the content mask
+  kept out of the atlas, an animation's default easing shared.
+- `gpui_wgpu`: a frame's instance data is written only where it changed, a
+  scene's rounded clip bind group is kept while its clips stay put, and glass
+  uniforms are written only when they change (`tests/render_perf.rs`
+  `frame_cost` measures these). cosmic-text shapes a line into buffers kept
+  from the last one, ASCII text without the bidi pass or the unused ellipsis,
+  and a one-font line with its attributes as defaults: a short label went from
+  39k to 21k instructions.
+- `gpui_apple`: a frame clears to its window background instead of drawing it
+  (`fast/background.rs`), and CoreText lines in one run are built in one
+  CoreFoundation call, reading only the ascent and descent they need.
+- New scenarios model Bisquit's own screens: `terminal-*` (the SSH grid),
+  `console-*` (the server console page) and `media-*` (icon rows, avatars and
+  animations).
+
+Not taken: a div's base style kept in the element arena (`e010c35` on
+`t3/perf-build-phase-elements`): 13% fewer allocations, but it changes the type
+of the public `Interactivity::base_style`, and a `div()` built during a draw
+and kept past it would panic.
+
 ### Merge of gpui-fast b533574 (2026-11-20)
 
 Merged from `80be501` with `git merge`: 16 gpui-fast changes and its sync with
