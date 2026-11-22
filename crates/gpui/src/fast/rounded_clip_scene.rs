@@ -12,8 +12,10 @@ use std::mem;
 
 use crate::fast::rounded_clip::{ClipOperation, Shape};
 use crate::{
-    AtlasTextureId, AtlasTextureKind, AtlasTile, ContentMask, LayerContent, LayerFrame, LayerKey,
-    PolychromeSprite, Rgba, Scene, TileId, scene::PaintOperation,
+    AtlasTextureId, AtlasTextureKind, AtlasTile, Backdrop, ContentMask, LayerContent, LayerFrame,
+    LayerKey, MonochromeSprite, PathId, PolychromeSprite, Quad, Rgba, Scene, Shadow,
+    SubpixelSprite, TileId, Underline,
+    scene::{PaintOperation, Primitive},
 };
 
 const CLIP_TEXTURE_BASE: u32 = 0xF100_0000;
@@ -111,10 +113,11 @@ pub(crate) fn compile(scene: &mut Scene) {
                     },
                 });
             }
-            PaintOperation::Primitive(primitive) => stack
-                .last_mut()
-                .unwrap()
-                .insert_primitive(primitive.clone()),
+            PaintOperation::Primitive(primitive) => match stack.as_mut_slice() {
+                [root] => insert_drawn(root, primitive),
+                [.., group] => group.insert_primitive(primitive.clone()),
+                [] => unreachable!("the root scene is never popped"),
+            },
             PaintOperation::StartLayer(bounds) => stack.last_mut().unwrap().push_layer(*bounds),
             PaintOperation::EndLayer => stack.last_mut().unwrap().pop_layer(),
         }
@@ -135,6 +138,57 @@ pub(crate) fn compile(scene: &mut Scene) {
     painted.clear();
     painted.stretch = None;
     scene.fast_rounded_clip.spare = Some(Box::new(painted));
+}
+
+/// Inserts `primitive` into the root scene being compiled as
+/// [`Scene::insert_primitive`] does, but only among the primitives it draws:
+/// the root's paint operations are the ones it was painted with, put back
+/// once it is compiled.
+fn insert_drawn(root: &mut Scene, primitive: &Primitive) {
+    debug_assert!(root.stretch.is_none());
+    let clipped_bounds = primitive
+        .bounds()
+        .intersect(&primitive.content_mask().bounds);
+    if clipped_bounds.is_empty() {
+        return;
+    }
+    let order = root
+        .layer_stack
+        .last()
+        .copied()
+        .unwrap_or_else(|| root.primitive_bounds.insert(clipped_bounds));
+    match primitive {
+        Primitive::Shadow(shadow) => root.shadows.push(Shadow { order, ..*shadow }),
+        Primitive::Quad(quad) => root.quads.push(Quad { order, ..*quad }),
+        Primitive::Path(path) => {
+            let mut path = path.clone();
+            path.order = order;
+            path.id = PathId(root.paths.len());
+            root.paths.push(path);
+        }
+        Primitive::Underline(underline) => root.underlines.push(Underline {
+            order,
+            ..*underline
+        }),
+        Primitive::MonochromeSprite(sprite) => root
+            .monochrome_sprites
+            .push(MonochromeSprite { order, ..*sprite }),
+        Primitive::SubpixelSprite(sprite) => root
+            .subpixel_sprites
+            .push(SubpixelSprite { order, ..*sprite }),
+        Primitive::PolychromeSprite(sprite) => root
+            .polychrome_sprites
+            .push(PolychromeSprite { order, ..*sprite }),
+        Primitive::Surface(surface) => {
+            let mut surface = surface.clone();
+            surface.order = order;
+            root.surfaces.push(surface);
+        }
+        Primitive::Backdrop(backdrop) => root.backdrops.push(Backdrop {
+            order,
+            ..**backdrop
+        }),
+    }
 }
 
 /// Takes the clip groups' scenes out of a scene compiled before it is
