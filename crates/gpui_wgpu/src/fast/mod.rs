@@ -21,5 +21,6 @@ pub(crate) mod native_gl;
 pub(crate) mod pass_state;
 pub(crate) mod path_targets;
 pub(crate) mod rounded_clip;
+pub(crate) mod shaping;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod wgpu_context;

@@ -1,8 +1,8 @@
 use anyhow::{Context as _, Ok, Result};
 use collections::HashMap;
 use cosmic_text::{
-    Attrs, AttrsList, Ellipsize, Family, Font as CosmicTextFont,
-    FontFeatures as CosmicFontFeatures, FontSystem, ShapeBuffer, ShapeLine, Stretch, Style, Weight,
+    Attrs, AttrsList, Family, Font as CosmicTextFont, FontFeatures as CosmicFontFeatures,
+    FontSystem, ShapeBuffer, Stretch, Style, Weight,
 };
 use gpui::{
     Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontId,
@@ -46,9 +46,9 @@ struct LoadedFontKey {
     font: FontKey,
 }
 
-struct CosmicTextSystemState {
-    font_system: FontSystem,
-    scratch: ShapeBuffer,
+pub(crate) struct CosmicTextSystemState {
+    pub(crate) font_system: FontSystem,
+    pub(crate) scratch: ShapeBuffer,
     swash_scale_context: ScaleContext,
     pending_glyph_images: HashMap<RenderGlyphParams, swash::scale::image::Image>,
     /// Contains all already loaded fonts, including all faces. Indexed by `FontId`.
@@ -59,6 +59,7 @@ struct CosmicTextSystemState {
     font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
     system_font_fallback: String,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
+    pub(crate) fast_shaping: crate::fast::shaping::ShapeScratch,
 }
 
 struct LoadedFont {
@@ -149,6 +150,7 @@ impl CosmicTextSystem {
             font_ids_by_family_cache: HashMap::default(),
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
+            fast_shaping: Default::default(),
         }))
     }
 
@@ -168,6 +170,7 @@ impl CosmicTextSystem {
             font_ids_by_family_cache: HashMap::default(),
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
+            fast_shaping: Default::default(),
         }))
     }
 }
@@ -781,25 +784,7 @@ impl CosmicTextSystemState {
             offs = run_end;
         }
 
-        let line = ShapeLine::new(
-            &mut self.font_system,
-            text,
-            &attrs_list,
-            cosmic_text::Shaping::Advanced,
-            4,
-        );
-        let mut layout_lines = Vec::with_capacity(1);
-        line.layout_to_buffer(
-            &mut self.scratch,
-            f32::from(font_size),
-            None, // We do our own wrapping
-            cosmic_text::Wrap::None,
-            Ellipsize::None,
-            None,
-            &mut layout_lines,
-            None,
-            cosmic_text::Hinting::Disabled,
-        );
+        let layout_lines = crate::fast::shaping::shape(self, text, &attrs_list, font_size);
 
         let Some(layout) = layout_lines.first() else {
             return LineLayout {
@@ -877,14 +862,18 @@ impl CosmicTextSystemState {
             sink.report(missing_glyphs);
         }
 
-        LineLayout {
-            font_size,
-            width: layout.w.into(),
-            ascent: layout.max_ascent.into(),
-            descent: layout.max_descent.into(),
-            runs,
-            len: text.len(),
-        }
+        crate::fast::shaping::ShapeScratch::finish(
+            &mut self.fast_shaping,
+            LineLayout {
+                font_size,
+                width: layout.w.into(),
+                ascent: layout.max_ascent.into(),
+                descent: layout.max_descent.into(),
+                runs,
+                len: text.len(),
+            },
+            layout_lines,
+        )
     }
 
     fn missing_glyphs(
