@@ -148,8 +148,7 @@ impl Arena {
     }
 
     fn force_clear(&mut self) {
-        self.valid.set(false);
-        self.valid = Rc::new(Cell::new(true));
+        crate::fast::arena::invalidate_boxes(&mut self.valid);
         self.elements.clear();
         for chunk_index in 0..=self.current_chunk_index {
             self.chunks[chunk_index].reset();
