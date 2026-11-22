@@ -40,6 +40,7 @@ use gpui::{AtlasTextureId, Bounds, PrimitiveBatch, ScaledPixels, Scene};
 use crate::WgpuAtlas;
 use crate::fast::bind_groups::BindGroupCache;
 use crate::fast::globals::UploadedGlobals;
+use crate::fast::instance_upload::UploadedInstances;
 use crate::fast::layers::{TileCache, composite, raster};
 use crate::fast::pass_state::PassState;
 use crate::wgpu_renderer::{
@@ -69,6 +70,7 @@ pub(crate) struct FrameState {
     pub(crate) backdrop_blit: Option<wgpu::TextureView>,
     /// Consecutive frames without paths, counted by `fast::path_targets`.
     pub(crate) path_idle_frames: u32,
+    instances: UploadedInstances,
     vertices: Vec<PathRasterizationVertex>,
     sprites: Vec<PathSprite>,
     path_batches: Vec<PathBatch>,
@@ -315,7 +317,14 @@ fn record_with(
         path_batches,
     );
 
-    let result = upload(host, &state.bind_groups, &scenes, &vertices, &sprites)
+    let result = upload(
+        host,
+        &state.bind_groups,
+        &mut state.instances,
+        &scenes,
+        &vertices,
+        &sprites,
+    )
         .with_context(|| {
             format!(
                 "scene too large: {} paths, {} shadows, {} quads, {} underlines, {} monochrome sprites, {} subpixel sprites, {} polychrome sprites, {} layer tiles to rasterize",
@@ -426,12 +435,15 @@ fn close_group(group: &mut [PathBatch]) {
     }
 }
 
-/// Writes every scene's instance data. Storage arrays share one staging
-/// buffer; WebGL arrays start on both a texel boundary and a whole record,
-/// so its shaders can index them absolutely through the instance texture.
+/// Writes every scene's instance data. Storage arrays are written where they
+/// changed, in one write; WebGL arrays start on both a texel boundary and a
+/// whole record, so its shaders can index them absolutely through the
+/// instance texture. The frame's own scene, planned last, is laid out first,
+/// so that the tiles a frame rasterizes do not move it.
 fn upload(
     host: &mut impl FrameHost,
     bind_groups: &BindGroupCache,
+    instances: &mut UploadedInstances,
     scenes: &[PlannedScene],
     vertices: &[PathRasterizationVertex],
     sprites: &[PathSprite],
@@ -441,7 +453,7 @@ fn upload(
     // SAFETY: the primitives and path records are `#[repr(C)]` plain data, as
     // upstream's `write_instance_binding` relies on too.
     unsafe {
-        for planned in scenes {
+        for planned in scenes.iter().rev() {
             let scene = planned.scene;
             arrays.extend([
                 bytes_of(&scene.quads),
@@ -491,21 +503,8 @@ fn upload(
     host.reserve_instance_data(end)?;
 
     let target = host.target()?;
-    if let InstanceSource::Storage(buffer) = target.instance_data
-        && arrays.iter().any(|data| !data.is_empty())
-    {
-        let size = wgpu::BufferSize::new(end).context("empty instance upload")?;
-        let mut view = target
-            .queue
-            .write_buffer_with(buffer, 0, size)
-            .context("instance upload rejected")?;
-        for (&offset, data) in offsets.iter().zip(&arrays) {
-            if !data.is_empty() {
-                let offset = offset as usize;
-                view.slice(offset..offset + data.len())
-                    .copy_from_slice(data);
-            }
-        }
+    if let InstanceSource::Storage(buffer) = target.instance_data {
+        instances.write(target.queue, buffer, &arrays, &offsets);
     }
 
     let texture_binding = if let InstanceSource::Texture(view) = target.instance_data {
@@ -550,7 +549,7 @@ fn upload(
     };
     let uploads = (0..scenes.len())
         .map(|scene| {
-            let first = scene * SCENE_ARRAYS;
+            let first = (scenes.len() - 1 - scene) * SCENE_ARRAYS;
             SceneUpload {
                 quads: bind(first, "quads_bind_group"),
                 shadows: bind(first + 1, "shadows_bind_group"),
