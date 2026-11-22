@@ -2,8 +2,7 @@ use anyhow::anyhow;
 use collections::{HashMap, HashSet};
 use core_foundation::{
     array::{CFArray, CFArrayRef},
-    attributed_string::CFMutableAttributedString,
-    base::{CFRange, TCFType},
+    base::TCFType,
     number::CFNumber,
     string::CFString,
 };
@@ -543,61 +542,13 @@ impl AppleTextSystemState {
     }
 
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
-        // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
-        let mut string = CFMutableAttributedString::new();
-        let mut max_ascent = 0.0f32;
-        let mut max_descent = 0.0f32;
-
-        {
-            let mut text = text;
-            // CoreText merges adjacent runs that end up in equal fonts, including runs of
-            // different fonts that fall back to the same one, so every other run that inserts
-            // text is set a hair larger to keep ligatures from forming across them. The first
-            // run keeps its exact size: SF tracks by its exact point size, and a nudged size
-            // draws wider or narrower than AppKit sets the same text.
-            let mut break_ligature = false;
-            for run in font_runs {
-                let text_run;
-                (text_run, text) = text.split_at(run.len);
-
-                let utf16_start = string.char_len(); // insert at end of string
-                // note: replace_str may silently ignore codepoints it dislikes (e.g., BOM at start of string)
-                string.replace_str(&CFString::new(text_run), CFRange::init(utf16_start, 0));
-                let utf16_end = string.char_len();
-
-                let length = utf16_end - utf16_start;
-                let cf_range = CFRange::init(utf16_start, length);
-                let font = &self.fonts[run.font_id.0];
-
-                crate::fast::text_system::extend_line_extents(
-                    font,
-                    font_size,
-                    &mut max_ascent,
-                    &mut max_descent,
-                );
-
-                let font_size = if break_ligature {
-                    px(f32::from(font_size).next_up())
-                } else {
-                    font_size
-                };
-                unsafe {
-                    string.set_attribute(
-                        cf_range,
-                        kCTFontAttributeName,
-                        &crate::fast::text_system::SizedFonts::get(
-                            &mut self.sized_fonts,
-                            run.font_id,
-                            font,
-                            font_size,
-                        ),
-                    );
-                }
-                if length > 0 {
-                    break_ligature = !break_ligature;
-                }
-            }
-        }
+        let (string, max_ascent, max_descent) = crate::fast::text_system::attributed_line(
+            &mut self.sized_fonts,
+            &self.fonts,
+            text,
+            font_size,
+            font_runs,
+        );
         // Retrieve the glyphs from the shaped line, converting UTF16 offsets to UTF8 offsets.
         let line = CTLine::new_with_attributed_string(string.as_concrete_TypeRef());
         let glyph_runs = line.glyph_runs();

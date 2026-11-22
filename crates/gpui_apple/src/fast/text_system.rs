@@ -1,9 +1,23 @@
 //! Native fonts made once per size and kept, so CoreText's shaping caches survive from line to line.
 
 use collections::HashMap;
-use core_text::font::CTFont;
+use core_foundation::{
+    attributed_string::{CFAttributedString, CFMutableAttributedString},
+    base::{CFRange, CFType, TCFType},
+    dictionary::CFDictionary,
+    string::CFString,
+};
+use core_foundation_sys::{
+    attributed_string::CFAttributedStringCreate,
+    base::kCFAllocatorDefault,
+    dictionary::{
+        CFDictionaryCreate, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
+    },
+};
+use core_text::{font::CTFont, string_attributes::kCTFontAttributeName};
 use font_kit::font::Font as FontKitFont;
-use gpui::{FontId, Pixels};
+use gpui::{FontId, FontRun, Pixels, px};
+use std::ffi::c_void;
 
 /// Each font at each size a line has been laid out at. CoreText keeps the
 /// caches it builds for shaping — the advances and glyphs of ASCII among
@@ -34,11 +48,103 @@ impl SizedFonts {
     }
 }
 
+/// The attributed string CoreText shapes `text` from, set in `font_runs`,
+/// with the line's largest ascent and descent.
+///
+/// A line in one run, most labels and numbers, is made in one call with its
+/// font attribute; building it in a mutable string, as a line of several runs
+/// is, cost a few thousand instructions more for the string and for CoreText
+/// reading it back.
+pub(crate) fn attributed_line(
+    sized_fonts: &mut SizedFonts,
+    fonts: &[FontKitFont],
+    text: &str,
+    font_size: Pixels,
+    font_runs: &[FontRun],
+) -> (CFAttributedString, f32, f32) {
+    let mut max_ascent = 0.0f32;
+    let mut max_descent = 0.0f32;
+
+    if let [run] = font_runs
+        && run.len == text.len()
+    {
+        let font = &fonts[run.font_id.0];
+        extend_line_extents(font, font_size, &mut max_ascent, &mut max_descent);
+        let sized = sized_fonts.get(run.font_id, font, font_size);
+        // SAFETY: the arrays hold one CF object each, which the dictionary
+        // retains; both results follow the create rule.
+        let string = unsafe {
+            let keys = [kCTFontAttributeName.cast::<c_void>()];
+            let values = [sized.as_CFTypeRef()];
+            let attributes =
+                CFDictionary::<CFString, CFType>::wrap_under_create_rule(CFDictionaryCreate(
+                    kCFAllocatorDefault,
+                    keys.as_ptr(),
+                    values.as_ptr(),
+                    1,
+                    &kCFTypeDictionaryKeyCallBacks,
+                    &kCFTypeDictionaryValueCallBacks,
+                ));
+            CFAttributedString::wrap_under_create_rule(CFAttributedStringCreate(
+                kCFAllocatorDefault,
+                CFString::new(text).as_concrete_TypeRef(),
+                attributes.as_concrete_TypeRef(),
+            ))
+        };
+        return (string, max_ascent, max_descent);
+    }
+
+    // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
+    let mut string = CFMutableAttributedString::new();
+    let mut text = text;
+    // CoreText merges adjacent runs that end up in equal fonts, including runs of
+    // different fonts that fall back to the same one, so every other run that inserts
+    // text is set a hair larger to keep ligatures from forming across them. The first
+    // run keeps its exact size: SF tracks by its exact point size, and a nudged size
+    // draws wider or narrower than AppKit sets the same text.
+    let mut break_ligature = false;
+    for run in font_runs {
+        let text_run;
+        (text_run, text) = text.split_at(run.len);
+
+        let utf16_start = string.char_len(); // insert at end of string
+        // note: replace_str may silently ignore codepoints it dislikes (e.g., BOM at start of string)
+        string.replace_str(&CFString::new(text_run), CFRange::init(utf16_start, 0));
+        let utf16_end = string.char_len();
+
+        let length = utf16_end - utf16_start;
+        let cf_range = CFRange::init(utf16_start, length);
+        let font = &fonts[run.font_id.0];
+        extend_line_extents(font, font_size, &mut max_ascent, &mut max_descent);
+
+        let font_size = if break_ligature {
+            px(f32::from(font_size).next_up())
+        } else {
+            font_size
+        };
+        // SAFETY: `kCTFontAttributeName` is a constant CoreText string and the
+        // value is the CTFont it names.
+        unsafe {
+            string.set_attribute(
+                cf_range,
+                kCTFontAttributeName,
+                &sized_fonts.get(run.font_id, font, font_size),
+            );
+        }
+        if length > 0 {
+            break_ligature = !break_ligature;
+        }
+    }
+    // SAFETY: a mutable attributed string is an attributed string; this retains it.
+    let string = unsafe { CFAttributedString::wrap_under_get_rule(string.as_concrete_TypeRef()) };
+    (string, max_ascent, max_descent)
+}
+
 /// Raises `max_ascent` and `max_descent` to `font`'s at `font_size`, as
 /// `font.metrics()` would give them, without the rest of the metrics: the
 /// underline position and thickness CoreText works out for them cost more
 /// than the two values a line needs.
-pub(crate) fn extend_line_extents(
+fn extend_line_extents(
     font: &FontKitFont,
     font_size: Pixels,
     max_ascent: &mut f32,
