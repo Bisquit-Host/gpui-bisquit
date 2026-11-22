@@ -532,10 +532,15 @@ fn handle_touches(view: *mut AnyObject, touches: *mut AnyObject, event: *mut Any
 
         let window = &*(window_ptr as *const IosWindow);
 
-        // Get all touches from the set
+        // One finger is the common case; its set's only member needs no
+        // NSArray copy of the set.
+        let count: usize = msg_send![touches, count];
+        if count == 1 {
+            let touch: *mut AnyObject = msg_send![touches, anyObject];
+            window.handle_touch(touch, event);
+            return;
+        }
         let all_touches: *mut AnyObject = msg_send![touches, allObjects];
-        let count: usize = msg_send![all_touches, count];
-
         for i in 0..count {
             let touch: *mut AnyObject = msg_send![all_touches, objectAtIndex: i];
             window.handle_touch(touch, event);
