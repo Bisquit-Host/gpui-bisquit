@@ -181,9 +181,18 @@ updates must not keep causing latency spikes. Refreshes further apart than
 that are paid back by the frames composited between them. One isolated update
 and the initial cache build are not enough to trigger either guard.
 
-A list's layer is not demoted: replayed, painting its rows afresh costs what
-drawing them without it does, and every frame between two changes is
-composited for the cost of replaying the rows shown.
+A list's layer is not demoted for its work estimate: it replays its rows,
+and every frame between two changes is composited for the cost of replaying
+the rows shown. A frame that paints its rows afresh, or renders again the rows
+it shows because the view holding the list rendered again, costs more than
+drawing them without it, as it paints them into the layer and replays them
+besides. When that happens on almost every frame (15 of the last 16,
+`policy::DEMOTE_LIST_AFTER_FRAMES`), as for a view calling `scroll_by` and
+`notify` each frame, one holding a dragged scrollbar, or rows reading what
+changes every frame, the layer is demoted: `list-variable-scroll` went from
+5.72M to 3.21M instructions a frame, what it costs without layers. A burst,
+a button beside the list fading in, or changes on every other frame keep
+the layer.
 
 Demotion releases cached rows and resets the fixed-size work history. The
 first cooldown requires 60 stable frames; repeated demotions double that wait,

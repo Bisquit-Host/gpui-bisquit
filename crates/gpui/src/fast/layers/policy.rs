@@ -43,6 +43,14 @@ const PROMOTE_AFTER_SCROLLED_FRAMES: u8 = 2;
 /// A layer whose content changed on at least this many of the last 16
 /// frames is demoted. Include the halfway boundary at 120 Hz.
 const DEMOTE_AFTER_CHANGED_FRAMES: u32 = 8;
+/// A list's layer painted afresh, or rendering again the rows it shows for
+/// the view holding it, on at least this many of the last 16 frames is
+/// demoted: as when that view is notified on every frame (a `scroll_by` and
+/// `notify`, a scrollbar's thumb dragged) or what every row reads changes on
+/// every frame, each frame costing more than drawing the rows without it. A
+/// burst of them, a button beside the list fading in, or changes on every
+/// other frame, are paid back by the frames composited between them.
+const DEMOTE_LIST_AFTER_FRAMES: u32 = 15;
 /// How many frames a demoted container's content must be stable for before
 /// it may get a layer again.
 const REPROMOTE_AFTER_STABLE_FRAMES: u64 = 60;
@@ -233,11 +241,14 @@ pub(crate) fn decide(
         1
     };
     // A list's layer replays its rows (see
-    // [`crate::fast::layers::paint::replays`]): it costs no more than drawing
-    // them without it, so it is not demoted for what it costs or for changing
-    // often, and has no tiles to keep within budget.
+    // [`crate::fast::layers::paint::replays`]): it is not demoted for what it
+    // costs and has no tiles to keep within budget. A frame painting its
+    // rows afresh, or rendering again the rows it shows because the view
+    // holding it rendered again, costs more than drawing them without it: a
+    // layer doing either on almost every frame is demoted (see
+    // [`DEMOTE_LIST_AFTER_FRAMES`]).
     let replayed = layer.rows.list;
-    let mut demoted_until = if replayed { None } else { policy.demoted_until };
+    let mut demoted_until = policy.demoted_until;
     let changed_while_demoted =
         demoted_until.is_some() && invalidate::changed_without_layer(window, cx, id);
     if changed_while_demoted {
@@ -324,9 +335,14 @@ pub(crate) fn decide(
         .change_history
         .checked_shl(elapsed)
         .unwrap_or_default();
-    if changed {
+    if changed || rerendered {
         history |= 1;
-        demote |= !replayed && history.count_ones() >= DEMOTE_AFTER_CHANGED_FRAMES;
+        let after = if replayed {
+            DEMOTE_LIST_AFTER_FRAMES
+        } else {
+            DEMOTE_AFTER_CHANGED_FRAMES
+        };
+        demote |= history.count_ones() >= after;
     }
     let decision = if demote { Decision::Bypass } else { decision };
 

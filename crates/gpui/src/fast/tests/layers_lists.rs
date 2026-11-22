@@ -1300,10 +1300,11 @@ mod list {
         );
     }
 
-    /// A list whose rows change on every frame while it scrolls keeps its
-    /// layer, painting them afresh, and draws as without it.
+    /// A list whose rows change on every frame while it scrolls draws as
+    /// without its layer, and drops it: painting the rows afresh on every
+    /// frame costs more than drawing them without it.
     #[crate::test]
-    fn a_list_whose_rows_keep_changing_keeps_its_layer(cx: &mut TestAppContext) {
+    fn a_list_whose_rows_keep_changing_is_demoted(cx: &mut TestAppContext) {
         if !crate::fast::layers::COMPILED {
             return;
         }
@@ -1316,15 +1317,11 @@ mod list {
             tint_rows(cx);
             let dy = if frame % 40 < 20 { -10. } else { 10. };
             compare_with_layers_off(cx, window, without.into(), &[dy], "changing rows");
-            assert_ne!(
-                decision(cx, window),
-                Some(Decision::Bypass),
-                "frame {frame}"
-            );
         }
+        assert_eq!(decision(cx, window), Some(Decision::Bypass));
         assert_eq!(
             with_window(cx, window, |window, _| window.layout_stats().layers_demoted),
-            0
+            1
         );
     }
 
