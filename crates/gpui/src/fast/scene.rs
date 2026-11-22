@@ -4,7 +4,7 @@
 //! the bounds tree replays.
 
 use crate::{
-    Backdrop, DrawOrder, MonochromeSprite, PaintSurface, Path, PolychromeSprite, Quad,
+    Backdrop, DrawOrder, MonochromeSprite, PaintSurface, Path, Pixels, PolychromeSprite, Quad,
     ScaledPixels, Scene, Shadow, SubpixelSprite, Underline,
 };
 use std::mem;
@@ -221,6 +221,26 @@ impl Scene {
                 .map(|path| format!("path {} {:?}", path.order, path.bounds)),
         );
         lines
+    }
+}
+
+/// `path` scaled by `factor`, as [`Path::scale`] scales it, with its vertices
+/// scaled where they already are rather than into a new allocation.
+pub(crate) fn scale_path(path: Path<Pixels>, factor: f32) -> Path<ScaledPixels> {
+    Path {
+        id: path.id,
+        order: path.order,
+        bounds: path.bounds.scale(factor),
+        content_mask: path.content_mask.scale(factor),
+        vertices: path
+            .vertices
+            .into_iter()
+            .map(|vertex| vertex.scale(factor))
+            .collect(),
+        start: path.start.scale(factor),
+        current: path.current.scale(factor),
+        contour_count: path.contour_count,
+        color: path.color,
     }
 }
 

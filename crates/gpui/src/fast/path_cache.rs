@@ -11,13 +11,16 @@
 //! first point. Every path is tessellated that way, kept or not, so a path
 //! drawn from kept triangles is exactly the path tessellating it again gives.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, mem, rc::Rc};
 
 use anyhow::Error;
 use collections::FxHashMap;
 use lyon::path::PathEvent;
 
-use crate::{Bounds, Path, PathBuilder, PathStyle, PathVertex, Pixels, Point, point, px};
+use crate::{
+    Bounds, FillOptions, Path, PathBuilder, PathStyle, PathVertex, Pixels, Point, StrokeOptions,
+    point, px,
+};
 
 /// How many shapes are kept before the least recently drawn is let go.
 const KEPT: usize = 2048;
@@ -51,6 +54,8 @@ struct KeptPaths {
     /// The slots no shape is in.
     vacant: Vec<usize>,
     index: FxHashMap<Rc<[u32]>, usize>,
+    /// Room to write the key of the shape being built, kept between builds.
+    key: KeyScratch,
     newest: usize,
     oldest: usize,
     /// The weight of the shapes in `slots`.
@@ -102,6 +107,7 @@ impl KeptPaths {
             slots: Vec::new(),
             vacant: Vec::new(),
             index: FxHashMap::default(),
+            key: KeyScratch::default(),
             newest: NONE,
             oldest: NONE,
             bytes: 0,
@@ -144,7 +150,7 @@ impl KeptPaths {
 
     /// Keeps a shape just tessellated, letting go of the least recently drawn
     /// until it fits.
-    fn insert(&mut self, key: Vec<u32>, path: Rc<Path<Pixels>>) {
+    fn insert(&mut self, key: &[u32], path: Rc<Path<Pixels>>) {
         let key: Rc<[u32]> = key.into();
         let bytes = weight(&key, &path);
         #[cfg(test)]
@@ -253,13 +259,23 @@ pub(crate) fn build(builder: PathBuilder) -> Result<Path<Pixels>, Error> {
     let relative = path.transformed(&lyon::math::Transform::translation(-origin.x, -origin.y));
     let offset = point(px(origin.x), px(origin.y));
 
-    let key = shape_key(&relative, &builder.style, builder.dash_array.as_deref());
-    if let Some(kept) = KEPT_PATHS.with_borrow_mut(|kept| kept.get(&key)) {
+    let found = KEPT_PATHS.with_borrow_mut(|kept| {
+        let mut key = mem::take(&mut kept.key);
+        key.write(&relative, &builder.style, builder.dash_array.as_deref());
+        let found = kept.get(&key.key);
+        kept.key = key;
+        found
+    });
+    if let Some(kept) = found {
         return Ok(moved(&kept, offset));
     }
     let tessellated = tessellate(&builder.style, builder.dash_array, &relative)?;
     let tessellated = Rc::new(tessellated);
-    KEPT_PATHS.with_borrow_mut(|kept| kept.insert(key, tessellated.clone()));
+    KEPT_PATHS.with_borrow_mut(|kept| {
+        let key = mem::take(&mut kept.key);
+        kept.insert(&key.key, tessellated.clone());
+        kept.key = key;
+    });
     Ok(moved(&tessellated, offset))
 }
 
@@ -298,57 +314,80 @@ fn moved(path: &Path<Pixels>, offset: Point<Pixels>) -> Path<Pixels> {
     moved
 }
 
-/// The key a shape is kept by: its events at the origin, and how it is
-/// stroked or filled, as bits, so that only the same shape matches.
-fn shape_key(
-    path: &lyon::path::Path,
-    style: &PathStyle,
-    dash_array: Option<&[Pixels]>,
-) -> Vec<u32> {
-    let mut key = Vec::with_capacity(64);
-    let point = |key: &mut Vec<u32>, point: lyon::math::Point| {
-        key.push(point.x.to_bits());
-        key.push(point.y.to_bits());
-    };
-    for event in path.iter() {
-        match event {
-            PathEvent::Begin { at } => {
-                key.push(0);
-                point(&mut key, at);
+/// Room to write a shape's key in, and the text of the options last written.
+#[derive(Default)]
+struct KeyScratch {
+    key: Vec<u32>,
+    options: Option<Options>,
+    options_text: Vec<u32>,
+}
+
+/// A [`PathStyle`]'s options, to tell whether they are the last ones written.
+#[derive(Clone, Copy, PartialEq)]
+enum Options {
+    Stroke(StrokeOptions),
+    Fill(FillOptions),
+}
+
+impl KeyScratch {
+    /// Writes the key a shape is kept by: its events at the origin, and how
+    /// it is stroked or filled, as bits, so that only the same shape matches.
+    fn write(&mut self, path: &lyon::path::Path, style: &PathStyle, dash_array: Option<&[Pixels]>) {
+        let key = &mut self.key;
+        key.clear();
+        let point = |key: &mut Vec<u32>, point: lyon::math::Point| {
+            key.push(point.x.to_bits());
+            key.push(point.y.to_bits());
+        };
+        for event in path.iter() {
+            match event {
+                PathEvent::Begin { at } => {
+                    key.push(0);
+                    point(key, at);
+                }
+                PathEvent::Line { to, .. } => {
+                    key.push(1);
+                    point(key, to);
+                }
+                PathEvent::Quadratic { ctrl, to, .. } => {
+                    key.push(2);
+                    point(key, ctrl);
+                    point(key, to);
+                }
+                PathEvent::Cubic {
+                    ctrl1, ctrl2, to, ..
+                } => {
+                    key.push(3);
+                    point(key, ctrl1);
+                    point(key, ctrl2);
+                    point(key, to);
+                }
+                PathEvent::End { close, .. } => key.push(4 + close as u32),
             }
-            PathEvent::Line { to, .. } => {
-                key.push(1);
-                point(&mut key, to);
-            }
-            PathEvent::Quadratic { ctrl, to, .. } => {
-                key.push(2);
-                point(&mut key, ctrl);
-                point(&mut key, to);
-            }
-            PathEvent::Cubic {
-                ctrl1, ctrl2, to, ..
-            } => {
-                key.push(3);
-                point(&mut key, ctrl1);
-                point(&mut key, ctrl2);
-                point(&mut key, to);
-            }
-            PathEvent::End { close, .. } => key.push(4 + close as u32),
+        }
+        // The options are small and seldom vary; their debug form covers
+        // every field without listing them. Most paths are drawn with the
+        // options the one before them was, so that text is kept.
+        let options = match style {
+            PathStyle::Stroke(options) => Options::Stroke(*options),
+            PathStyle::Fill(options) => Options::Fill(*options),
+        };
+        if self.options != Some(options) {
+            let text = match options {
+                Options::Stroke(options) => format!("s{options:?}"),
+                Options::Fill(options) => format!("f{options:?}"),
+            };
+            self.options_text.clear();
+            self.options_text.extend(text.bytes().map(u32::from));
+            self.options = Some(options);
+        }
+        key.push(u32::MAX);
+        key.extend_from_slice(&self.options_text);
+        if let Some(dash_array) = dash_array {
+            key.push(u32::MAX - 1);
+            key.extend(dash_array.iter().map(|dash| dash.0.to_bits()));
         }
     }
-    // The options are small and seldom vary; their debug form covers every
-    // field without listing them.
-    let options = match style {
-        PathStyle::Stroke(options) => format!("s{options:?}"),
-        PathStyle::Fill(options) => format!("f{options:?}"),
-    };
-    key.push(u32::MAX);
-    key.extend(options.bytes().map(u32::from));
-    if let Some(dash_array) = dash_array {
-        key.push(u32::MAX - 1);
-        key.extend(dash_array.iter().map(|dash| dash.0.to_bits()));
-    }
-    key
 }
 
 /// The most this thread's kept shapes weigh when none is heavier than the limit.
@@ -388,7 +427,7 @@ mod tests {
         if kept.get(&key).is_some() {
             return true;
         }
-        kept.insert(key, path);
+        kept.insert(&key, path);
         false
     }
 

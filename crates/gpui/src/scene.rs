@@ -851,9 +851,9 @@ pub struct Path<P: Clone + Debug + Default + PartialEq> {
     pub content_mask: ContentMask<P>,
     pub vertices: Vec<PathVertex<P>>,
     pub color: Background,
-    start: Point<P>,
-    current: Point<P>,
-    contour_count: usize,
+    pub(crate) start: Point<P>,
+    pub(crate) current: Point<P>,
+    pub(crate) contour_count: usize,
 }
 
 impl Path<Pixels> {

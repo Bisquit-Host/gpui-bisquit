@@ -5238,7 +5238,7 @@ impl Window {
         self.next_frame
             .scene
             .insert_primitive(crate::fast::layers::paint::snap_path(
-                path.scale(scale_factor),
+                crate::fast::scene::scale_path(path, scale_factor),
             ));
     }
 
