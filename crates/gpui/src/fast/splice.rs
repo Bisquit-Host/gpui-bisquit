@@ -394,7 +394,7 @@ impl Window {
                 .map(|&gap| records[gap].layout.as_ref().unwrap().keys.as_slice()),
             &mut self.retained_state.splice_keys,
         );
-        let mut element_states = kept_element_states(
+        let element_states = kept_element_states(
             &layout.element_states,
             gaps.iter().map(|&gap| {
                 records[gap]
@@ -456,8 +456,14 @@ impl Window {
         // removed element states) even though their scene is still replayed.
         for gap in &built {
             kept.extend_from_slice(&gap.claimed);
-            element_states.extend_from_slice(&gap.element_states);
         }
+        // In the order they were accessed, as a view around this one records
+        // them: the gaps' as they were laid out, then the ones kept.
+        let element_states: Vec<_> = built
+            .iter()
+            .flat_map(|gap| gap.element_states.iter().cloned())
+            .chain(element_states)
+            .collect();
         let layout = (self.layout_engine.as_ref().unwrap().transient_count() == transient_before)
             .then(|| {
                 if kept == previous_layout.keys && element_states == previous_layout.element_states
@@ -1289,67 +1295,53 @@ impl OpenDispatchCopy {
     }
 }
 
+/// The stretches of `items` outside those of `gaps`, if each gap's items lie
+/// in `items` in one stretch, and the gaps' stretches follow one another as
+/// the gaps do.
+///
+/// Layout keys and element states are recorded in order, so a nested view's
+/// usually lie in the view's that way. When they do, only the items outside
+/// those stretches can be kept.
+fn outside_gaps<'a, T: PartialEq + 'a>(
+    items: &[T],
+    gaps: impl Iterator<Item = &'a [T]>,
+) -> Option<SmallVec<[Range<usize>; 4]>> {
+    let mut outside = SmallVec::new();
+    let mut cursor = 0;
+    for gap in gaps {
+        let Some(first) = gap.first() else {
+            continue;
+        };
+        let start = cursor + items[cursor..].iter().position(|item| item == first)?;
+        if items.get(start..start + gap.len()) != Some(gap) {
+            return None;
+        }
+        if start > cursor {
+            outside.push(cursor..start);
+        }
+        cursor = start + gap.len();
+    }
+    if cursor < items.len() {
+        outside.push(cursor..items.len());
+    }
+    Some(outside)
+}
+
 /// `keys` without the keys of `gaps`, in their order: the layout nodes a view
 /// drawn from last frame keeps, besides those of the nested views built
 /// again in it.
 ///
-/// Keys are recorded in the order they are claimed, so a nested view's keys
-/// usually lie in the view's in one stretch, and the gaps' stretches follow
-/// one another as the gaps do. When they do, only the keys outside those
-/// stretches can be kept, and only those are looked up; when the stretches
-/// cover every key, none is kept and nothing is looked up. Otherwise the
-/// gaps' keys are gathered into `scratch`, which keeps its room from one
-/// splice to the next.
-/// The element states a view drawn around `gaps` keeps from last frame: those
-/// it used itself. Its record lists every state used while its layout was
-/// requested, the nested views' included, and a nested view built again in
-/// its gap uses its own states anew; one it no longer uses, such as the state
-/// of an element it no longer has, is dropped at the end of the frame, as
-/// upstream drops the state of every element a frame does not draw.
-pub(crate) fn kept_element_states<'a>(
-    element_states: &[(GlobalElementId, std::any::TypeId)],
-    gaps: impl Iterator<Item = &'a [(GlobalElementId, std::any::TypeId)]>,
-) -> Vec<(GlobalElementId, std::any::TypeId)> {
-    let in_gaps: FxHashSet<&(GlobalElementId, std::any::TypeId)> = gaps.flatten().collect();
-    element_states
-        .iter()
-        .filter(|state| !in_gaps.contains(state))
-        .cloned()
-        .collect()
-}
-
+/// When the gaps' keys lie in stretches (see [`outside_gaps`]), only the keys
+/// outside them are looked up, and none when the stretches cover every key.
+/// Otherwise the gaps' keys are gathered into `scratch`, which keeps its room
+/// from one splice to the next.
 pub(crate) fn kept_keys<'a>(
     keys: &[u64],
     gaps: impl Iterator<Item = &'a [u64]> + Clone,
     scratch: &mut FxHashSet<u64>,
 ) -> Vec<u64> {
     scratch.clear();
-    let mut outside: SmallVec<[Range<usize>; 4]> = SmallVec::new();
-    let mut cursor = 0;
-    let mut in_stretches = true;
-    for gap in gaps.clone() {
-        let Some(&first) = gap.first() else {
-            continue;
-        };
-        let start = keys[cursor..]
-            .iter()
-            .position(|&key| key == first)
-            .map(|offset| cursor + offset);
-        match start {
-            Some(start) if keys.get(start..start + gap.len()) == Some(gap) => {
-                if start > cursor {
-                    outside.push(cursor..start);
-                }
-                cursor = start + gap.len();
-            }
-            _ => {
-                in_stretches = false;
-                break;
-            }
-        }
-    }
-
-    if !in_stretches {
+    let Some(outside) = outside_gaps(keys, gaps.clone()) else {
         scratch.extend(gaps.flatten().copied());
         let kept = keys
             .iter()
@@ -1358,10 +1350,7 @@ pub(crate) fn kept_keys<'a>(
             .collect();
         scratch.clear();
         return kept;
-    }
-    if cursor < keys.len() {
-        outside.push(cursor..keys.len());
-    }
+    };
     if outside.is_empty() {
         return Vec::new();
     }
@@ -1384,4 +1373,36 @@ pub(crate) fn kept_keys<'a>(
         .collect();
     scratch.clear();
     kept
+}
+
+/// The element states a view drawn around `gaps` keeps from last frame: those
+/// it used itself. Its record lists every state used while its layout was
+/// requested, the nested views' included, and a nested view built again in
+/// its gap uses its own states anew; one it no longer uses, such as the state
+/// of an element it no longer has, is dropped at the end of the frame, as
+/// upstream drops the state of every element a frame does not draw.
+///
+/// As with [`kept_keys`], when the gaps' states lie in stretches only the
+/// states outside them can be kept, and none when the stretches cover every
+/// state. One outside them may still be a gap's, so the gaps' states are
+/// hashed to find out.
+pub(crate) fn kept_element_states<'a>(
+    element_states: &[(GlobalElementId, TypeId)],
+    gaps: impl Iterator<Item = &'a [(GlobalElementId, TypeId)]> + Clone,
+) -> Vec<(GlobalElementId, TypeId)> {
+    let outside = outside_gaps(element_states, gaps.clone());
+    if outside.as_ref().is_some_and(|outside| outside.is_empty()) {
+        return Vec::new();
+    }
+    let in_gaps: FxHashSet<&(GlobalElementId, TypeId)> = gaps.flatten().collect();
+    let keep = |state: &&(GlobalElementId, TypeId)| !in_gaps.contains(state);
+    match outside {
+        Some(outside) => outside
+            .iter()
+            .flat_map(|range| &element_states[range.clone()])
+            .filter(keep)
+            .cloned()
+            .collect(),
+        None => element_states.iter().filter(keep).cloned().collect(),
+    }
 }
