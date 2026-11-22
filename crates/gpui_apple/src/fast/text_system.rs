@@ -34,6 +34,26 @@ impl SizedFonts {
     }
 }
 
+/// Raises `max_ascent` and `max_descent` to `font`'s at `font_size`, as
+/// `font.metrics()` would give them, without the rest of the metrics: the
+/// underline position and thickness CoreText works out for them cost more
+/// than the two values a line needs.
+pub(crate) fn extend_line_extents(
+    font: &FontKitFont,
+    font_size: Pixels,
+    max_ascent: &mut f32,
+    max_descent: &mut f32,
+) {
+    let native = font.native_font();
+    let units_per_em = native.units_per_em();
+    let units_per_point = units_per_em as f64 / native.pt_size();
+    let ascent = (native.ascent() * units_per_point) as f32;
+    let descent = (-native.descent() * units_per_point) as f32;
+    let font_scale = f32::from(font_size) / units_per_em as f32;
+    *max_ascent = max_ascent.max(ascent * font_scale);
+    *max_descent = max_descent.max(-descent * font_scale);
+}
+
 /// A glyph drawn at dilation 0 is smoothed only when the user allows smoothing.
 ///
 /// `glyph_dilation_for_color` gives 0 both for dark text and when

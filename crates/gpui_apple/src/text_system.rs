@@ -569,10 +569,12 @@ impl AppleTextSystemState {
                 let cf_range = CFRange::init(utf16_start, length);
                 let font = &self.fonts[run.font_id.0];
 
-                let font_metrics = font.metrics();
-                let font_scale = f32::from(font_size) / font_metrics.units_per_em as f32;
-                max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
-                max_descent = max_descent.max(-font_metrics.descent * font_scale);
+                crate::fast::text_system::extend_line_extents(
+                    font,
+                    font_size,
+                    &mut max_ascent,
+                    &mut max_descent,
+                );
 
                 let font_size = if break_ligature {
                     px(f32::from(font_size).next_up())
