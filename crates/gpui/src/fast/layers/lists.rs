@@ -47,7 +47,7 @@
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, ElementId, EntityId, GlobalElementId,
     Hitbox, HitboxId, PaintIndex, Pixels, Point, PrepaintStateIndex, Rgba, ScaledPixels, Scene,
-    Size, TextStyle, TileCoord, Window,
+    Size, TextStyle, Window,
     fast::{
         dependencies::{DependencyRecording, RenderDependencies, StateVersion},
         layers::{
@@ -57,11 +57,11 @@ use crate::{
             record::LayerRecord,
             reuse,
             scene::{LayerContent, LayerPart, move_primitive, visible_bounds},
-            tiles::{combine_tile_hashes, dirty_tiles, part_tile_hashes},
+            tiles::part_tile_hashes,
         },
     },
     point, px,
-    scene::{PaintOperation, Primitive},
+    scene::PaintOperation,
     size,
 };
 use collections::FxHashMap;
@@ -235,17 +235,9 @@ fn count_extended_frame(for_hover: usize) {
 struct Row {
     /// The row's slot, as wide as the viewport, in content space.
     slot: Bounds<ScaledPixels>,
-    /// What painting the row drew, in content space.
+    /// What painting the row drew, in content space, its paths included:
+    /// a list's layer replays its rows and has no tiles or overlay.
     part: LayerPart,
-    /// The hash of what the row draws over each tile it reaches.
-    tile_hashes: Vec<(TileCoord, u64)>,
-    /// What the row drew that its tiles cannot hold, in content space, in
-    /// drawing order: its paths and what it drew over them
-    /// (`fast::layers::overlay`), drawn over the tiles.
-    overlay: Rc<[Primitive]>,
-    /// Everything the row drew, the overlay included, when it has one: what
-    /// drawing the row into the frame draws.
-    whole: Option<LayerPart>,
     /// The layer's translation when the row was painted: its hitboxes, and
     /// the positions its closures and element states hold, are window
     /// positions at it.
@@ -1633,7 +1625,7 @@ fn drawn_alike(a: &Row, b: &Row) -> bool {
             ScaledPixels(-row.slot.origin.y.0),
         );
         let operations: Vec<PaintOperation> = row
-            .whole_part()
+            .part
             .scene
             .paint_operations
             .iter()
@@ -1656,16 +1648,7 @@ fn drawn_alike(a: &Row, b: &Row) -> bool {
         let (tiles, _) = part_tile_hashes(&operations, paint::TILE_SIZE);
         tiles.first().map_or(0, |(_, hash)| *hash)
     }
-    a.part.scene.paint_operations.len() == b.part.scene.paint_operations.len()
-        && a.overlay.len() == b.overlay.len()
-        && hash(a) == hash(b)
-}
-
-impl Row {
-    /// The part drawing everything the row drew, overlay included.
-    fn whole_part(&self) -> LayerPart {
-        self.whole.as_ref().unwrap_or(&self.part).clone()
-    }
+    a.part.scene.paint_operations.len() == b.part.scene.paint_operations.len() && hash(a) == hash(b)
 }
 
 /// Where the primitives of `operations` can draw, a path's antialiased edge
@@ -2766,7 +2749,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
                 .rows
                 .iter()
                 .filter(|(ix, _)| carried.contains(ix))
-                .map(|(_, row)| Row::whole_part(row).scene)
+                .map(|(_, row)| row.part.scene.clone())
                 .collect();
             drop(record);
             for scene in kept {
@@ -2812,7 +2795,6 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
         ScaledPixels(-translation.y.0),
     );
     let views = invalidate::content_views(window, &frame.prepaint_range);
-    let viewport = window.snapped_content_mask().bounds;
     let mut row_prepaints = mem::take(&mut frame.row_prepaints);
     let row_views: FxHashMap<usize, Rc<[EntityId]>> = row_prepaints
         .iter()
@@ -2875,21 +2857,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
                 PaintOperation::FastRoundedClip(clip) => *clip = clip.translated(to_content),
             }
         }
-        let (row_operations, overlay, whole) =
-            match crate::fast::layers::overlay::split(&row_operations) {
-                Some((tiles, overlay)) => {
-                    let bounds = Some(reach_of(&row_operations));
-                    let mut scene = Scene::default();
-                    scene.paint_operations = row_operations;
-                    let whole = LayerPart {
-                        bounds,
-                        scene: Rc::new(scene),
-                    };
-                    (tiles, Rc::from(overlay), Some(whole))
-                }
-                None => (row_operations, Rc::from([]), None),
-            };
-        let (tile_hashes, reach) = part_tile_hashes(&row_operations, paint::TILE_SIZE);
+        let reach = reach_of(&row_operations);
         let mut scene = Scene::default();
         scene.paint_operations = row_operations;
         let (prepaint, hitboxes, layout_keys, layout_states, read, prepaint_writes) =
@@ -2956,12 +2924,9 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
             Row {
                 slot,
                 part: LayerPart {
-                    bounds: Some(reach.unwrap_or_default()),
+                    bounds: Some(reach),
                     scene: Rc::new(scene),
                 },
-                tile_hashes,
-                overlay,
-                whole,
                 translation,
                 hitboxes,
                 hovers: span.hovers,
@@ -3022,26 +2987,9 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
     // The content: the rows in order, each with the paths it paints, which
     // are replayed in order with the rest (see [`paint::replays`]): nothing
     // is drawn over the content.
-    let content = LayerContent::from_parts(rows.rows.values().map(Row::whole_part));
-    let mut region = Bounds {
-        origin: viewport.origin + to_content,
-        size: viewport.size,
-    };
-    for row in rows.rows.values() {
-        region = region.union(&row.slot);
-    }
-    let hashes = combine_tile_hashes(
-        rows.rows.values().map(|row| row.tile_hashes.as_slice()),
-        paint::TILE_SIZE,
-        region,
-    );
-
+    let content = LayerContent::from_parts(rows.rows.values().map(|row| row.part.clone()));
     let old = layer.record.take();
     let generation = layer.next_generation();
-    let dirty = match &old {
-        Some(old) if old.background == background => dirty_tiles(&old.tile_hashes, &hashes),
-        _ => paint::all_tiles(&hashes),
-    };
     let dependencies = match (&old, frame.mode) {
         (Some(old), Mode::Extend) => old
             .dependencies
@@ -3066,7 +3014,6 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
             ),
         })
     });
-    let dirtied = dirty.len();
     layer.record = Some(LayerRecord {
         content,
         generation,
@@ -3076,8 +3023,8 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
         translation,
         prepaint_range: frame.prepaint_range.clone(),
         paint_range: records.clone(),
-        tile_hashes: hashes,
-        dirty_tiles: dirty,
+        tile_hashes: FxHashMap::default(),
+        dirty_tiles: Vec::new(),
         background,
         hovers: Rc::from([]),
         dependencies,
@@ -3105,7 +3052,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
         Mode::Extend => work,
     };
     policy::note_work(window, id, work);
-    paint::insert_layer(window, id, translation, dirtied);
+    paint::insert_layer(window, id, translation, 0);
 }
 
 /// Notes, for the layer of the list `id`, where the records of its rows lie
