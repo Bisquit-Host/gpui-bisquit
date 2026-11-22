@@ -1333,44 +1333,44 @@ fn outside_gaps<'a, T: PartialEq + 'a>(
 ///
 /// When the gaps' keys lie in stretches (see [`outside_gaps`]), only the keys
 /// outside them are looked up, and none when the stretches cover every key.
-/// Otherwise the gaps' keys are gathered into `scratch`, which keeps its room
-/// from one splice to the next.
+/// A key outside them may still be a gap's, recorded twice, so whichever of
+/// the two is smaller is gathered into `scratch`, which keeps its room from
+/// one splice to the next.
 pub(crate) fn kept_keys<'a>(
     keys: &[u64],
     gaps: impl Iterator<Item = &'a [u64]> + Clone,
     scratch: &mut FxHashSet<u64>,
 ) -> Vec<u64> {
     scratch.clear();
-    let Some(outside) = outside_gaps(keys, gaps.clone()) else {
-        scratch.extend(gaps.flatten().copied());
-        let kept = keys
-            .iter()
-            .copied()
-            .filter(|key| !scratch.contains(key))
-            .collect();
+    let not_in_gaps = |scratch: &mut FxHashSet<u64>, outside: &mut dyn Iterator<Item = u64>| {
+        scratch.extend(gaps.clone().flatten().copied());
+        let kept = outside.filter(|key| !scratch.contains(key)).collect();
         scratch.clear();
-        return kept;
+        kept
     };
-    if outside.is_empty() {
+    let Some(outside) = outside_gaps(keys, gaps.clone()) else {
+        return not_in_gaps(scratch, &mut keys.iter().copied());
+    };
+    let outside_len: usize = outside.iter().map(|range| range.len()).sum();
+    if outside_len == 0 {
         return Vec::new();
     }
-    // A key outside the stretches may still be a gap's, recorded twice.
-    scratch.extend(
+    let outside_keys = || {
         outside
             .iter()
-            .flat_map(|range| keys[range.clone()].iter().copied()),
-    );
+            .flat_map(|range| keys[range.clone()].iter().copied())
+    };
+    if keys.len() - outside_len <= outside_len {
+        return not_in_gaps(scratch, &mut outside_keys());
+    }
+    scratch.extend(outside_keys());
     for key in gaps.flatten() {
         scratch.remove(key);
         if scratch.is_empty() {
             break;
         }
     }
-    let kept = outside
-        .iter()
-        .flat_map(|range| keys[range.clone()].iter().copied())
-        .filter(|key| scratch.contains(key))
-        .collect();
+    let kept = outside_keys().filter(|key| scratch.contains(key)).collect();
     scratch.clear();
     kept
 }
