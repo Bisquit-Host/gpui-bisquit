@@ -47,7 +47,7 @@ impl ShapeScratch {
 /// in the spans for every glyph and grapheme it shapes; with none it reads the
 /// defaults straight away, which are then those same attributes.
 pub(crate) fn add_span(list: &mut AttrsList, range: Range<usize>, attrs: &Attrs, line_len: usize) {
-    if range == (0..line_len) && list.spans_iter().next().is_none() {
+    if !range.is_empty() && range == (0..line_len) && list.spans_iter().next().is_none() {
         *list = AttrsList::new(attrs);
     } else {
         list.add_span(range, attrs);
