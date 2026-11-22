@@ -799,9 +799,10 @@ pub(crate) fn draw_scene(
         &mut clip_sets,
     );
     let clip_data = (!clip_sets.is_empty()).then(|| {
-        target.bind_group_layouts.fast_rounded_clip.clip_sets(
+        state.bind_groups.clip_sets(
             target.device,
             target.queue,
+            &target.bind_group_layouts.fast_rounded_clip,
             &clip_sets,
         )
     });

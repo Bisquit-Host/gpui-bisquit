@@ -6,6 +6,8 @@
 //! allocator, and a frame of text-heavy UI has one sprite batch per run of
 //! glyphs between two quads. The same atlas texture is bound again and again,
 //! and the instance ranges repeat whenever a frame's primitive counts do.
+//! A frame with rounded clips made a texture, a buffer and a bind group for
+//! them, though they only change when a clip moves.
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
@@ -21,6 +23,8 @@ pub(crate) struct BindGroupCache {
     frame: Cell<u64>,
     textures: RefCell<HashMap<wgpu::TextureView, (wgpu::BindGroup, u64)>>,
     instances: RefCell<HashMap<(wgpu::Buffer, u64, u64), (wgpu::BindGroup, u64)>>,
+    /// Keyed by each clip set's length followed by its clips' words.
+    clips: RefCell<HashMap<Vec<u32>, ((wgpu::BindGroup, u32), u64)>>,
 }
 
 impl BindGroupCache {
@@ -31,6 +35,34 @@ impl BindGroupCache {
         let keep = |(_, used): &mut (wgpu::BindGroup, u64)| *used + KEEP_FRAMES >= frame;
         self.textures.get_mut().retain(|_, entry| keep(entry));
         self.instances.get_mut().retain(|_, entry| keep(entry));
+        self.clips
+            .get_mut()
+            .retain(|_, (_, used)| *used + KEEP_FRAMES >= frame);
+    }
+
+    /// The bind group of a scene's rounded clip `sets`, and the stride of its
+    /// per-set offsets, as `Bindings::clip_sets` makes it.
+    pub(crate) fn clip_sets(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bindings: &crate::fast::rounded_clip::Bindings,
+        sets: &[Vec<crate::fast::rounded_clip::Clip>],
+    ) -> (wgpu::BindGroup, u32) {
+        let frame = self.frame.get();
+        let mut key = Vec::new();
+        for clips in sets {
+            key.push(clips.len() as u32);
+            key.extend_from_slice(bytemuck::cast_slice(clips));
+        }
+        let mut cache = self.clips.borrow_mut();
+        if let Some((bind_group, used)) = cache.get_mut(&key) {
+            *used = frame;
+            return bind_group.clone();
+        }
+        let bind_group = bindings.clip_sets(device, queue, sets);
+        cache.insert(key, (bind_group.clone(), frame));
+        bind_group
     }
 
     /// The bind group of `view` with `sampler`, in the `layout` that every
