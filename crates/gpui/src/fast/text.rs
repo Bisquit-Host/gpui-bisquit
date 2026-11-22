@@ -660,7 +660,7 @@ impl Window {
     /// measured from, and takes its measurement over if it still stands.
     /// Otherwise `measure` may be run here, to tell whether it measures what
     /// the node was measured at before. See
-    /// `TaffyLayoutEngine::request_retained_carried_measured_layout`.
+    /// [`crate::fast::layout::request_carried_measured_layout`].
     pub(crate) fn request_carried_measured_layout<S: 'static>(
         &mut self,
         state: S,
@@ -676,24 +676,9 @@ impl Window {
         + 'static,
         cx: &mut App,
     ) -> LayoutId {
-        self.invalidator.debug_assert_prepaint();
-        let rem_size = self.rem_size();
-        let scale_factor = self.scale_factor();
-        let key = crate::fast::layout_key::layout_key(self);
-        let mut layout_engine = self.layout_engine.take().unwrap();
-        let id = layout_engine.request_retained_carried_measured_layout(
-            key,
-            rem_size,
-            scale_factor,
-            state,
-            adopt,
-            forget,
-            measure,
-            self,
-            cx,
-        );
-        self.layout_engine = Some(layout_engine);
-        id
+        crate::fast::layout::request_carried_measured_layout(
+            self, state, adopt, forget, measure, cx,
+        )
     }
 }
 

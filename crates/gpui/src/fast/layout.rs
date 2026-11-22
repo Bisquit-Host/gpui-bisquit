@@ -240,7 +240,7 @@ struct RetainedNode {
     style_fingerprint: u64,
     /// What the element measuring this node left for the next frame's element
     /// to take its measurement over from. See
-    /// [`TaffyLayoutEngine::request_retained_carried_measured_layout`].
+    /// [`request_carried_measured_layout`].
     measurement: Option<Rc<dyn Any>>,
     /// The sizes Taffy has taken from the node since it was last dirtied,
     /// for a new measurement to be checked against. See [`MeasureLog`].
@@ -327,7 +327,7 @@ impl MeasureLog {
             &mut Window,
             &mut App,
         ) -> Size<Pixels>,
-        stats: &mut LayoutStats,
+        measure_calls: &mut u64,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -337,7 +337,7 @@ impl MeasureLog {
         let entries = self.entries.borrow();
         !entries.is_empty()
             && entries.iter().all(|(known, available, size)| {
-                stats.measure_calls += 1;
+                *measure_calls += 1;
                 measure(*known, *available, window, cx) == *size
             })
     }
@@ -369,7 +369,7 @@ impl MeasureLog {
 }
 
 /// What an element made of the measurement the node it lays out was left
-/// with. See [`TaffyLayoutEngine::request_retained_carried_measured_layout`].
+/// with. See [`request_carried_measured_layout`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Adopted {
     /// The measurement does not stand for this element.
@@ -755,145 +755,6 @@ impl TaffyLayoutEngine {
         }
     }
 
-    /// Adds a self-measuring leaf to the layout tree as
-    /// [`request_retained_measured_layout`] does, but lets the element
-    /// take over the measurement of the node retained under `key`, rather
-    /// than have it taken again.
-    ///
-    /// The element measuring the node last frame left what it measured from,
-    /// `state`, there; `adopt` is given this element's and that one, and takes
-    /// the measurement over if it still stands, in which case the node is not
-    /// dirtied, and keeps what Taffy cached for it and the nodes above it.
-    /// When `adopt` finds the node's measurement stands as it is, the node
-    /// keeps its closure and state too, and this element's `state` is dropped;
-    /// otherwise the node is given this element's, to measure it from and to
-    /// leave for the next frame's.
-    ///
-    /// When the measurement does not stand — a text element whose text
-    /// changed — the node is still left clean if `measure` gives every size
-    /// Taffy has taken from the node since it was last dirtied, under the
-    /// same constraints: what Taffy cached for the node, and for the nodes
-    /// above it, is then what measuring it afresh would produce. A price that
-    /// ticks in a cell keeps its width, and the row, the list and the window
-    /// around it are not laid out again. See [`MeasureLog`].
-    ///
-    /// Otherwise the node is measured afresh, and `forget` is first given
-    /// `state` to drop what those measurements left in it: a measurement
-    /// taken under the last element's constraints is not one Taffy asked this
-    /// element for, and `measure` may answer later questions from it.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn request_retained_carried_measured_layout<S: 'static>(
-        &mut self,
-        key: Option<u64>,
-        rem_size: Pixels,
-        scale_factor: f32,
-        state: S,
-        adopt: impl FnOnce(&S, &dyn Any) -> Adopted,
-        forget: impl FnOnce(&S),
-        measure: impl Fn(
-            &S,
-            Size<Option<Pixels>>,
-            Size<AvailableSpace>,
-            &mut Window,
-            &mut App,
-        ) -> Size<Pixels>
-        + 'static,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> LayoutId {
-        // The leaf is laid out in the default style, whose fingerprint only
-        // changes with the rem size and the scale factor.
-        let style_fingerprint = match self.retention.default_fingerprint {
-            Some((rem, scale, fingerprint)) if rem == rem_size && scale == scale_factor => {
-                fingerprint
-            }
-            _ => {
-                let fingerprint = layout_fingerprint(&Style::default(), rem_size, scale_factor);
-                self.retention.default_fingerprint = Some((rem_size, scale_factor, fingerprint));
-                fingerprint
-            }
-        };
-        let frame = self.retention.frame;
-        let reusable = key
-            .and_then(|key| self.retention.retained.get(&key))
-            .filter(|node| {
-                node.claimed_in_frame != frame
-                    && node.measured
-                    && node.style_fingerprint == style_fingerprint
-            })
-            .map(|node| (node.measurement.clone(), node.measure_log.clone()));
-        if let Some((previous, log)) = reusable {
-            let adopted = previous.map_or(Adopted::No, |previous| adopt(&state, &*previous));
-            let kept = if adopted != Adopted::No {
-                self.retention.stats.measurements_kept += 1;
-                true
-            } else if let Some(log) = &log
-                && log.replays(
-                    &mut |known, available, window: &mut Window, cx: &mut App| {
-                        measure(&state, known, available, window, cx)
-                    },
-                    &mut self.retention.stats,
-                    window,
-                    cx,
-                )
-            {
-                self.retention.stats.measurements_replayed += 1;
-                true
-            } else {
-                false
-            };
-            if kept
-                && let Claim::Reused(key, id) = self.claim(key)
-                && let Some(context) = self.taffy.get_node_context_mut(id.into())
-            {
-                if adopted == Adopted::Node {
-                    return id;
-                }
-                let state = Rc::new(state);
-                let memo: Rc<dyn Any> = state.clone();
-                let log = log.unwrap_or_default();
-                let measure = MeasureLog::logged(&log, move |known, available, window, cx| {
-                    measure(&state, known, available, window, cx)
-                });
-                #[cfg(feature = "stacker")]
-                let measure = crate::taffy::StackSafe::new(measure);
-                context.measure = measure;
-                let node = self
-                    .retention
-                    .retained
-                    .get_mut(&key)
-                    .expect("a claimed key is always present");
-                node.measurement = Some(memo);
-                node.measure_log = Some(log);
-                return id;
-            }
-            forget(&state);
-        }
-
-        let state = Rc::new(state);
-        let memo: Rc<dyn Any> = state.clone();
-        let measure = move |known, available, window: &mut Window, cx: &mut App| {
-            measure(&state, known, available, window, cx)
-        };
-        // Measured afresh: what the last element measured was forgotten, and
-        // measuring under its constraints again would put it back.
-        let id = request_measured_node(
-            self,
-            key,
-            &Style::default(),
-            rem_size,
-            scale_factor,
-            measure,
-            false,
-        );
-        if let Some(node) = key.and_then(|key| self.retention.retained.get_mut(&key))
-            && node.id == id
-        {
-            node.measurement = Some(memo);
-        }
-        id
-    }
-
     /// Lays out again the subtree under `id`, a node already placed by its
     /// parent this frame, within `available_space`, leaving it where its
     /// parent put it.
@@ -953,6 +814,151 @@ impl TaffyLayoutEngine {
         self.absolute_outer_origins.insert(id, origin);
         self.absolute_layout_bounds.insert(id, bounds);
     }
+}
+
+/// Adds a self-measuring leaf to the layout tree as
+/// [`request_retained_measured_layout`] does, but lets the element take over
+/// the measurement of the node retained under its key, rather than have it
+/// taken again.
+///
+/// The element measuring the node last frame left what it measured from,
+/// `state`, there; `adopt` is given this element's and that one, and takes
+/// the measurement over if it still stands, in which case the node is not
+/// dirtied, and keeps what Taffy cached for it and the nodes above it.
+/// When `adopt` finds the node's measurement stands as it is, the node
+/// keeps its closure and state too, and this element's `state` is dropped;
+/// otherwise the node is given this element's, to measure it from and to
+/// leave for the next frame's.
+///
+/// When the measurement does not stand — a text element whose text
+/// changed — the node is still left clean if `measure` gives every size
+/// Taffy has taken from the node since it was last dirtied, under the
+/// same constraints: what Taffy cached for the node, and for the nodes
+/// above it, is then what measuring it afresh would produce. A price that
+/// ticks in a cell keeps its width, and the row, the list and the window
+/// around it are not laid out again. See [`MeasureLog`].
+///
+/// Otherwise the node is measured afresh, and `forget` is first given
+/// `state` to drop what those measurements left in it: a measurement
+/// taken under the last element's constraints is not one Taffy asked this
+/// element for, and `measure` may answer later questions from it.
+///
+/// The engine stays in the window throughout, borrowed for each step, as
+/// every text leaf of every frame comes through here and moving the engine
+/// out and back copies all of it twice.
+pub(crate) fn request_carried_measured_layout<S: 'static>(
+    window: &mut Window,
+    state: S,
+    adopt: impl FnOnce(&S, &dyn Any) -> Adopted,
+    forget: impl FnOnce(&S),
+    measure: impl Fn(
+        &S,
+        Size<Option<Pixels>>,
+        Size<AvailableSpace>,
+        &mut Window,
+        &mut App,
+    ) -> Size<Pixels>
+    + 'static,
+    cx: &mut App,
+) -> LayoutId {
+    window.invalidator.debug_assert_prepaint();
+    let rem_size = window.rem_size();
+    let scale_factor = window.scale_factor();
+    let key = crate::fast::layout_key::layout_key(window);
+    let engine = window.layout_engine.as_mut().unwrap();
+    // The leaf is laid out in the default style, whose fingerprint only
+    // changes with the rem size and the scale factor.
+    let style_fingerprint = match engine.retention.default_fingerprint {
+        Some((rem, scale, fingerprint)) if rem == rem_size && scale == scale_factor => fingerprint,
+        _ => {
+            let fingerprint = layout_fingerprint(&Style::default(), rem_size, scale_factor);
+            engine.retention.default_fingerprint = Some((rem_size, scale_factor, fingerprint));
+            fingerprint
+        }
+    };
+    let frame = engine.retention.frame;
+    let reusable = key
+        .and_then(|key| engine.retention.retained.get(&key))
+        .filter(|node| {
+            node.claimed_in_frame != frame
+                && node.measured
+                && node.style_fingerprint == style_fingerprint
+        })
+        .map(|node| (node.measurement.clone(), node.measure_log.clone()));
+    if let Some((previous, log)) = reusable {
+        let adopted = previous.map_or(Adopted::No, |previous| adopt(&state, &*previous));
+        let kept = if adopted != Adopted::No {
+            engine.retention.stats.measurements_kept += 1;
+            true
+        } else if let Some(log) = &log {
+            let mut measure_calls = 0;
+            let replayed = log.replays(
+                &mut |known, available, window: &mut Window, cx: &mut App| {
+                    measure(&state, known, available, window, cx)
+                },
+                &mut measure_calls,
+                window,
+                cx,
+            );
+            let stats = &mut window.layout_engine.as_mut().unwrap().retention.stats;
+            stats.measure_calls += measure_calls;
+            stats.measurements_replayed += replayed as u64;
+            replayed
+        } else {
+            false
+        };
+        let engine = window.layout_engine.as_mut().unwrap();
+        if kept
+            && let Claim::Reused(key, id) = engine.claim(key)
+            && let Some(context) = engine.taffy.get_node_context_mut(id.into())
+        {
+            if adopted == Adopted::Node {
+                return id;
+            }
+            let state = Rc::new(state);
+            let memo: Rc<dyn Any> = state.clone();
+            let log = log.unwrap_or_default();
+            let measure = MeasureLog::logged(&log, move |known, available, window, cx| {
+                measure(&state, known, available, window, cx)
+            });
+            #[cfg(feature = "stacker")]
+            let measure = crate::taffy::StackSafe::new(measure);
+            context.measure = measure;
+            let node = engine
+                .retention
+                .retained
+                .get_mut(&key)
+                .expect("a claimed key is always present");
+            node.measurement = Some(memo);
+            node.measure_log = Some(log);
+            return id;
+        }
+        forget(&state);
+    }
+
+    let state = Rc::new(state);
+    let memo: Rc<dyn Any> = state.clone();
+    let measure = move |known, available, window: &mut Window, cx: &mut App| {
+        measure(&state, known, available, window, cx)
+    };
+    // Measured afresh: what the last element measured was forgotten, and
+    // measuring under its constraints again would put it back.
+    let engine = window.layout_engine.as_mut().unwrap();
+    let id = request_measured_node(
+        engine,
+        key,
+        &Style::default(),
+        rem_size,
+        scale_factor,
+        measure,
+        false,
+    );
+    if let Some(node) = key.and_then(|key| engine.retention.retained.get_mut(&key))
+        && node.id == id
+    {
+        node.measurement = Some(memo);
+    }
+    id
 }
 
 /// Ends the frame for the retained nodes: releases nodes that no longer
