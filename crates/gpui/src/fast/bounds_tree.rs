@@ -14,6 +14,11 @@ use std::{
 /// before building the grid costs less than going on without it.
 const REPLAY_SEARCH_BUDGET: usize = 1 << 15;
 
+/// How far on from, and back before, where a replay is up to in the last
+/// fill it looks for the bounds being inserted, to pass over bounds taken out
+/// or inserted since.
+const REPLAY_WINDOW: usize = 8;
+
 /// The side of a grid cell, in the units of the bounds. A frame's bounds are
 /// mostly a few dozen scaled pixels across, so each takes a cell or a few.
 const CELL_SIZE: f64 = 64.;
@@ -50,6 +55,13 @@ where
     recorded: Vec<(Bounds<U>, u32)>,
     /// What `recorded` held when the tree was cleared.
     previous: Vec<(Bounds<U>, u32)>,
+    /// While replaying, the entry of `previous` in the position of the next
+    /// insert, from which it is looked for first.
+    next_previous: usize,
+    /// While replaying, the first entry of `previous` after the last one
+    /// matched with an insert. None before it can be matched any more, and
+    /// every one before it not matched has joined the bounds that changed.
+    matchable_from: usize,
     /// Whether the tree is still being replayed rather than built: every
     /// ordering since it was cleared has been found without it, and it is
     /// built from `recorded` once that stops paying.
@@ -432,6 +444,8 @@ where
         self.max = None;
         std::mem::swap(&mut self.previous, &mut self.recorded);
         self.recorded.clear();
+        self.next_previous = 0;
+        self.matchable_from = 0;
         self.replaying = true;
         self.changed.clear();
         self.replay_search_budget = REPLAY_SEARCH_BUDGET;
@@ -471,17 +485,66 @@ where
     /// the tree.
     ///
     /// An ordering is one more than the greatest among the bounds inserted
-    /// before it that it meets. If `bounds` is what was inserted at this
-    /// position last time, and meets nothing that was, or is now, different
-    /// from last time before it, then everything it meets and every ordering
-    /// among them is as it was, and so is its own. Otherwise its ordering is
-    /// worked out from what has been inserted so far, and if that differs
-    /// from last time, the bounds join the ones that changed.
+    /// before it that it meets. Each insert is matched with the same bounds
+    /// in the last fill: in its own position, or a few before or after it
+    /// but after the last one matched, so that bounds inserted or taken out
+    /// since don't throw every later one off. Entries of the last fill a
+    /// match passes over join the bounds that changed. If `bounds` is
+    /// matched, and meets nothing that was, or is now, different from last
+    /// time before it, then everything it meets and every ordering among them
+    /// is as it was, and so is its own. Otherwise its ordering is worked out
+    /// from what has been inserted so far, and if it is new, or its ordering
+    /// differs from last time, the bounds join the ones that changed.
     fn replay(&mut self, bounds: &Bounds<U>) -> Option<u32> {
-        let previous = self.previous.get(self.recorded.len());
-        if let Some((previous_bounds, ordering)) = previous
-            && previous_bounds == bounds
+        let next = self.next_previous;
+        if let Some((previous, ordering)) = self.previous.get(next)
+            && previous == bounds
+            && self.changed.bounds.is_empty()
         {
+            self.next_previous = next + 1;
+            self.matchable_from = next + 1;
+            return Some(*ordering);
+        }
+        self.replay_past_changes(bounds)
+    }
+
+    /// [`Self::replay`] once a bounds has changed since the last fill.
+    #[inline(never)]
+    fn replay_past_changes(&mut self, bounds: &Bounds<U>) -> Option<u32> {
+        let next = self.next_previous;
+        let mut compared = 1;
+        let matched = if self
+            .previous
+            .get(next)
+            .is_some_and(|(previous, _)| previous == bounds)
+        {
+            Some(next)
+        } else {
+            let window = self.matchable_from.max(next.saturating_sub(REPLAY_WINDOW))
+                ..self.previous.len().min(next + REPLAY_WINDOW);
+            window.filter(|&at| at != next).find(|&at| {
+                compared += 1;
+                self.previous[at].0 == *bounds
+            })
+        };
+        self.replay_search_budget = self.replay_search_budget.checked_sub(compared)?;
+        let previous_ordering = match matched {
+            Some(at) => {
+                // What lies between the last match and this one is matched
+                // with nothing now.
+                for (passed, _) in &self.previous[self.matchable_from..at] {
+                    self.changed.push(passed);
+                }
+                self.next_previous = at + 1;
+                self.matchable_from = at + 1;
+                Some(self.previous[at].1)
+            }
+            None => {
+                self.next_previous = (next + 1).min(self.previous.len());
+                None
+            }
+        };
+        if let Some(ordering) = previous_ordering {
             let meets_changed = self.changed.might_meet(bounds) && {
                 self.replay_search_budget = self
                     .replay_search_budget
@@ -492,7 +555,7 @@ where
                     .any(|changed| changed.intersects(bounds))
             };
             if !meets_changed {
-                return Some(*ordering);
+                return Some(ordering);
             }
         }
 
@@ -505,16 +568,8 @@ where
             .max()
             .unwrap_or(0)
             + 1;
-        match previous {
-            Some((previous_bounds, previous_ordering)) => {
-                if previous_bounds != bounds {
-                    self.changed.push(previous_bounds);
-                    self.changed.push(bounds);
-                } else if *previous_ordering != ordering {
-                    self.changed.push(bounds);
-                }
-            }
-            None => self.changed.push(bounds),
+        if previous_ordering != Some(ordering) {
+            self.changed.push(bounds);
         }
         Some(ordering)
     }
@@ -597,6 +652,8 @@ where
             max: None,
             recorded: Vec::new(),
             previous: Vec::new(),
+            next_previous: 0,
+            matchable_from: 0,
             replaying: false,
             changed: ChangedBounds {
                 bounds: Vec::new(),
@@ -795,6 +852,48 @@ mod tests {
                 fill(&mut tree, &frame);
             }
         }
+    }
+
+    /// A list's rows, each a few bounds, in a frame with a row inserted near
+    /// the top and another taken out further down: what follows each is
+    /// matched with where it was, so the whole frame is replayed rather than
+    /// the tree built from the first row that moved.
+    #[test]
+    fn rows_inserted_and_taken_out_are_replayed_past() {
+        let row = |at: usize| {
+            let y = at as f32 * 20.;
+            [
+                Bounds::new(
+                    Point { x: 0., y },
+                    Size {
+                        width: 300.,
+                        height: 20.,
+                    },
+                ),
+                Bounds::new(
+                    Point { x: 4., y },
+                    Size {
+                        width: 100.,
+                        height: 16.,
+                    },
+                ),
+                Bounds::new(
+                    Point { x: 120., y },
+                    Size {
+                        width: 60.,
+                        height: 16.,
+                    },
+                ),
+            ]
+        };
+        let mut tree = BoundsTree::default();
+        let first: Vec<_> = (0..400).flat_map(row).collect();
+        fill(&mut tree, &first);
+        let mut second = first.clone();
+        second.splice(9..9, row(1000));
+        second.drain(600..603);
+        fill(&mut tree, &second);
+        assert!(tree.replaying);
     }
 
     /// The random cases above stay small enough that few nodes ever split
