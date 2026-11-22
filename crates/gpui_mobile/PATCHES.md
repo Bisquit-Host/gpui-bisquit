@@ -6,7 +6,7 @@ and licenses are included. The root dependency still records the git revision;
 Cargo's source patch selects this copy.
 
 GPUI and its wgpu renderer use gpui-fast commit
-`b533574510496ab3619204b57f8b8e0487238d9b`, shared with desktop through the
+`c58d957e452ab9836340c12a5f56ed3e9a3bd57f`, shared with desktop through the
 root git-source patch. `gpui-mobile`'s manifest names the same source and revision. The vendored source is in `crates`.
 See [README.md](../../PATCHES.md) for the full renderer patch port inventory.
 

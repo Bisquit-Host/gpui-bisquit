@@ -13,7 +13,7 @@ and the pinned upstream revisions.
 
 `crates` holds `gpui`, `gpui_wgpu`, `gpui_apple` and
 `gpui_macos` from [gpui-fast](https://github.com/longbridge/gpui-fast) commit
-`b533574510496ab3619204b57f8b8e0487238d9b`, which imports Zed's GPUI at
+`c58d957e452ab9836340c12a5f56ed3e9a3bd57f`, which imports Zed's GPUI at
 `78f5d7446c55f6c1aa9b66e8111f6b3f4625ebb0` and adds retained views, retained
 layout and scroll layers. Examples, external tests and benches are omitted;
 their manifest targets and dev dependencies are removed. The nested workspace
@@ -26,6 +26,18 @@ Retained views and scroll layers can be turned off at runtime with
 `GPUI_VIEW_RETENTION=0` and `GPUI_SCROLL_LAYERS=0`, to tell a stale view
 from a renderer problem. Scroll layers are compiled for macOS, Linux and
 Windows only; Android draws retained views without them.
+
+### Merge of gpui-fast c58d957 (2026-11-22)
+
+Merged from `b533574` with `git merge`: 6 gpui-fast changes, no Zed sync. Two
+files conflicted.
+
+- `gpui_macos/src/window.rs`: gpui-fast presents in the Core Animation
+  transaction while a window holds native views
+  (`fast::composition::present_for_native_views`, called from `step`). Our
+  `step` asks for its frame through `request_frame_outside_lock`, so the call
+  sits in the lock that takes the display link's signal, before that request.
+- `script/upstream-allowlist`: the `gpui/src/window.rs` entry lists both sides.
 
 ### Merge of gpui-fast b533574 (2026-11-20)
 

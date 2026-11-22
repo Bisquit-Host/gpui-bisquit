@@ -665,7 +665,7 @@ pub(crate) enum FrameSource {
 
 pub(crate) struct MacWindowState {
     handle: AnyWindowHandle,
-    foreground_executor: ForegroundExecutor,
+    pub(crate) foreground_executor: ForegroundExecutor,
     background_executor: BackgroundExecutor,
     pub(crate) native_window: *mut AnyObject,
     pub(crate) native_view: NonNull<AnyObject>,
@@ -3696,9 +3696,14 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
 extern "C" fn step(view: *mut c_void) {
     let view = view as *mut AnyObject;
     let window_state = unsafe { get_window_state(&*view) };
-    let signal = match &window_state.lock().frame_source {
-        FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
-        _ => None,
+    let signal = {
+        let mut lock = window_state.lock();
+        let signal = match &lock.frame_source {
+            FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
+            _ => None,
+        };
+        crate::fast::composition::present_for_native_views(&mut lock);
+        signal
     };
     let (signal_at, signal_source) = signal.map_or(
         (None, FrameRequestSource::NativeCallback),
