@@ -17,7 +17,7 @@ pub use scheduler::{
 /// for spawning background tasks.
 #[derive(Clone)]
 pub struct BackgroundExecutor {
-    inner: scheduler::BackgroundExecutor,
+    pub(crate) inner: scheduler::BackgroundExecutor,
     dispatcher: Arc<dyn PlatformDispatcher>,
 }
 
@@ -198,10 +198,7 @@ impl BackgroundExecutor {
     /// than requested.
     #[track_caller]
     pub fn timer(&self, duration: Duration) -> Task<()> {
-        if duration.is_zero() {
-            return Task::ready(());
-        }
-        self.spawn(self.inner.scheduler().timer(duration))
+        crate::fast::timer::timer(self, duration)
     }
 
     /// In tests, run an arbitrary number of tasks (determined by the SEED environment variable)
