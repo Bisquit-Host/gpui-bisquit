@@ -58,8 +58,9 @@ struct PathBatch {
 }
 
 /// Forwarded to by `MetalRenderer::draw_primitives_to_texture`. Encodes the
-/// frame and returns its command buffer, or returns `None` for upstream to
-/// encode a frame without paths, which has no pass to save.
+/// frame and returns its command buffer. Frames without paths are encoded
+/// here too, as upstream would, so they can clear to their background
+/// (`fast::background`).
 pub(crate) fn draw_primitives_to_texture(
     renderer: &mut MetalRenderer,
     scene: &Scene,
@@ -81,10 +82,11 @@ pub(crate) fn draw_primitives_to_texture(
         )
         .map(Some);
     }
-    if scene.paths.is_empty() {
-        return Ok(None);
-    }
-    let path_batches = plan_paths(scene);
+    let path_batches = if scene.paths.is_empty() {
+        Vec::new()
+    } else {
+        plan_paths(scene)
+    };
     let vertices = write_vertices(scene, &path_batches, writer)?;
 
     let command_queue = renderer.command_queue.clone();
@@ -93,6 +95,7 @@ pub(crate) fn draw_primitives_to_texture(
         .context("creating command buffer")?;
     crate::fast::dynamic_textures::encode_uploads(&command_buffer);
     let alpha = if renderer.opaque { 1. } else { 0. };
+    let background = crate::fast::background::clear(scene, viewport_size);
 
     // The first group is rasterized before the main pass, which saves ending
     // the main pass for it.
@@ -111,12 +114,12 @@ pub(crate) fn draw_primitives_to_texture(
         &command_buffer,
         texture,
         viewport_size,
-        Some(MTLClearColor {
+        Some(background.unwrap_or(MTLClearColor {
             red: 0.,
             green: 0.,
             blue: 0.,
             alpha,
-        }),
+        })),
     )?;
     let mut path_batches = path_batches.iter().enumerate();
 
@@ -125,9 +128,12 @@ pub(crate) fn draw_primitives_to_texture(
             PrimitiveBatch::Shadows(range) => {
                 renderer.draw_shadows(range, instance_bindings, viewport_size, &command_encoder)
             }
-            PrimitiveBatch::Quads(range) => {
-                renderer.draw_quads(range, instance_bindings, viewport_size, &command_encoder)
-            }
+            PrimitiveBatch::Quads(range) => renderer.draw_quads(
+                crate::fast::background::skip_cleared(range, background.is_some()),
+                instance_bindings,
+                viewport_size,
+                &command_encoder,
+            ),
             PrimitiveBatch::Paths(range) => {
                 if range.is_empty() {
                     continue;

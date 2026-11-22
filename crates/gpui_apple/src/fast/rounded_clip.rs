@@ -135,16 +135,17 @@ pub(crate) fn draw(
     let command_buffer = queue.commandBuffer().context("creating command buffer")?;
     crate::fast::dynamic_textures::encode_uploads(&command_buffer);
     let alpha = if renderer.opaque { 1. } else { 0. };
+    let background = crate::fast::background::clear(scene, viewport);
     let encoder = new_command_encoder_for_texture(
         &command_buffer,
         texture,
         viewport,
-        Some(MTLClearColor {
+        Some(background.unwrap_or(MTLClearColor {
             red: 0.,
             green: 0.,
             blue: 0.,
             alpha,
-        }),
+        })),
     )?;
     encode(
         renderer,
@@ -157,6 +158,7 @@ pub(crate) fn draw(
         &mut Vec::new(),
         surface_textures,
         encoder,
+        background.is_some(),
     )?
     .endEncoding();
     Ok(command_buffer)
@@ -198,6 +200,7 @@ pub(crate) fn draw_tile(
             &mut Vec::new(),
             surface_textures,
             encoder,
+            false,
         )?
         .endEncoding();
         Ok(())
@@ -221,6 +224,7 @@ fn encode(
     clips: &mut Vec<Clip>,
     surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
     mut encoder: Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>,
+    background_cleared: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>> {
     renderer.fast_layers.note_composited(scene);
     for batch in scene.batches() {
@@ -229,9 +233,12 @@ fn encode(
             PrimitiveBatch::Shadows(range) => {
                 renderer.draw_shadows(range, bindings, viewport, &encoder)
             }
-            PrimitiveBatch::Quads(range) => {
-                renderer.draw_quads(range, bindings, viewport, &encoder)
-            }
+            PrimitiveBatch::Quads(range) => renderer.draw_quads(
+                crate::fast::background::skip_cleared(range, background_cleared),
+                bindings,
+                viewport,
+                &encoder,
+            ),
             PrimitiveBatch::Underlines(range) => {
                 renderer.draw_underlines(range, bindings, viewport, &encoder)
             }
@@ -274,6 +281,7 @@ fn encode(
                             clips,
                             surface_textures,
                             encoder,
+                            false,
                         )?;
                         clips.pop();
                         renderer.fast_layers.note_composited(scene);
