@@ -9,10 +9,17 @@ use std::{
     ops::{Add, Sub},
 };
 
-/// How many bounds a replay may compare against, counted over every search
+/// The most bounds a replay may compare against, counted over every search
 /// it makes — for bounds that changed, and for bounds that might meet them —
 /// before building the grid costs less than going on without it.
 const REPLAY_SEARCH_BUDGET: usize = 1 << 15;
+
+/// What a replay may compare against for each bounds of the last fill, and
+/// besides them, below [`REPLAY_SEARCH_BUDGET`]: about what filing that many
+/// bounds in the grid costs, so a replay that fails has cost no more than
+/// building the grid from the start would have again.
+const REPLAY_SEARCH_PER_BOUNDS: usize = 8;
+const REPLAY_SEARCH_BASE: usize = 4096;
 
 /// How far on from, and back before, where a replay is up to in the last
 /// fill it looks for the bounds being inserted, to pass over bounds taken out
@@ -448,7 +455,8 @@ where
         self.matchable_from = 0;
         self.replaying = true;
         self.changed.clear();
-        self.replay_search_budget = REPLAY_SEARCH_BUDGET;
+        self.replay_search_budget = REPLAY_SEARCH_BUDGET
+            .min(REPLAY_SEARCH_BASE + REPLAY_SEARCH_PER_BOUNDS * self.previous.len());
     }
 
     /// Clears the tree and forgets what was inserted before, so the next fill
