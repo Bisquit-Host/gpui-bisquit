@@ -31,16 +31,31 @@ pub fn scenarios() -> Vec<Box<dyn crate::Scenario>> {
             name: "terminal-output",
             description: "A full-window SSH terminal canvas where a colored build log scrolls in three lines a frame, so every row changes.",
             workload: Workload::Output,
+            row_views: false,
         }),
         Box::new(Terminal {
             name: "terminal-tui",
             description: "A full-window SSH terminal canvas showing a process monitor whose meters and a few process rows change each frame.",
             workload: Workload::Tui,
+            row_views: false,
         }),
         Box::new(Terminal {
             name: "terminal-typing",
             description: "A full-window SSH terminal canvas under a screen of output, one character typed at the prompt a frame.",
             workload: Workload::Typing,
+            row_views: false,
+        }),
+        Box::new(Terminal {
+            name: "terminal-tui-row-views",
+            description: "terminal-tui with every grid row a cached view of its own, notified only when its cells change, and the cursor a view above them.",
+            workload: Workload::Tui,
+            row_views: true,
+        }),
+        Box::new(Terminal {
+            name: "terminal-typing-row-views",
+            description: "terminal-typing with every grid row a cached view of its own, notified only when its cells change, and the cursor a view above them.",
+            workload: Workload::Typing,
+            row_views: true,
         }),
     ]
 }
@@ -75,6 +90,7 @@ struct Terminal {
     name: &'static str,
     description: &'static str,
     workload: Workload,
+    row_views: bool,
 }
 
 impl crate::Scenario for Terminal {
@@ -86,8 +102,11 @@ impl crate::Scenario for Terminal {
         self.description
     }
 
-    fn build(&self, _: &mut Window, cx: &mut App) -> AnyView {
+    fn build(&self, window: &mut Window, cx: &mut App) -> AnyView {
         let workload = self.workload;
+        if self.row_views {
+            return RowGrid::build(workload, window, cx).into();
+        }
         cx.new(|_| TerminalView {
             emulator: Emulator::new(workload),
             cache: Rc::new(RefCell::new(Cache::default())),
@@ -97,6 +116,11 @@ impl crate::Scenario for Terminal {
     }
 
     fn step(&self, root: &AnyView, _: usize, _: &mut Window, cx: &mut App) {
+        if self.row_views {
+            let grid: Entity<RowGrid> = root.clone().downcast().unwrap();
+            grid.update(cx, |grid, cx| grid.advance(cx));
+            return;
+        }
         let view: Entity<TerminalView> = root.clone().downcast().unwrap();
         view.update(cx, |view, cx| {
             view.emulator.advance();
@@ -579,6 +603,30 @@ struct Metrics {
     baseline: f32,
 }
 
+impl Metrics {
+    /// The cell of the terminal's font, as the terminal measures it.
+    fn measure(window: &Window) -> Self {
+        let text = window.text_system();
+        let font_id = text.resolve_font(&base_font());
+        let font_px = px(FONT_PX);
+        let width = f32::from(text.layout_width(font_id, font_px, 'M')).max(1.);
+        let ascent = f32::from(text.ascent(font_id, font_px)).abs();
+        let descent = f32::from(text.descent(font_id, font_px)).abs();
+        Metrics {
+            width,
+            height: (ascent + descent).ceil().max(1.),
+            baseline: ascent,
+        }
+    }
+
+    /// The columns and rows that fit in `size`.
+    fn grid(&self, size: gpui::Size<Pixels>) -> (usize, usize) {
+        let cols = (f32::from(size.width) / self.width).floor().max(20.) as usize;
+        let rows = (f32::from(size.height) / self.height).floor().max(4.) as usize;
+        (cols, rows)
+    }
+}
+
 struct TerminalView {
     emulator: Emulator,
     cache: Rc<RefCell<Cache>>,
@@ -723,20 +771,8 @@ impl TerminalView {
         canvas(
             move |bounds, window, cx| {
                 entity.update(cx, |view, _| {
-                    let text = window.text_system();
-                    let font_id = text.resolve_font(&base_font());
-                    let font_px = px(FONT_PX);
-                    let width = f32::from(text.layout_width(font_id, font_px, 'M')).max(1.);
-                    let ascent = f32::from(text.ascent(font_id, font_px)).abs();
-                    let descent = f32::from(text.descent(font_id, font_px)).abs();
-                    let height = (ascent + descent).ceil().max(1.);
-                    view.metrics = Metrics {
-                        width,
-                        height,
-                        baseline: ascent,
-                    };
-                    let cols = (f32::from(bounds.size.width) / width).floor().max(20.) as usize;
-                    let rows = (f32::from(bounds.size.height) / height).floor().max(4.) as usize;
+                    view.metrics = Metrics::measure(window);
+                    let (cols, rows) = view.metrics.grid(bounds.size);
                     view.emulator.resize(cols, rows);
                     view.emulator.snapshot()
                 })
@@ -768,22 +804,200 @@ impl Render for TerminalView {
             .flex()
             .flex_col()
             .bg(gpui::black())
-            .child(
-                div()
-                    .h(px(TOOLBAR_HEIGHT))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .text_sm()
-                    .text_color(gpui::white())
-                    .child("survival-01")
-                    .child(div().text_color(color(GREEN)).child("Connected"))
-                    .child(div().flex_1())
-                    .child("Reconnect")
-                    .child("Disconnect"),
-            )
+            .child(toolbar())
             .child(div().flex_1().min_h_0().child(self.grid(cx)))
     }
+}
+
+/// The grid of `*-row-views`: each row a cached view repainted only when its
+/// cells change, the cursor a view of its own above them.
+struct RowGrid {
+    emulator: Emulator,
+    rows: RowCache,
+    row_views: Vec<Entity<RowView>>,
+    cursor: Entity<CursorView>,
+    metrics: Metrics,
+}
+
+struct RowView {
+    row: Arc<Row>,
+    shaped: Rc<RefCell<Option<Vec<ShapedLine>>>>,
+    metrics: Metrics,
+}
+
+struct CursorView {
+    position: (usize, usize),
+    cell: Cell,
+    metrics: Metrics,
+}
+
+impl RowGrid {
+    fn build(workload: Workload, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let metrics = Metrics::measure(window);
+        let mut viewport = window.viewport_size();
+        viewport.height -= px(TOOLBAR_HEIGHT);
+        let (cols, rows) = metrics.grid(viewport);
+        let mut emulator = Emulator::new(workload);
+        emulator.resize(cols, rows);
+        let snapshot = emulator.snapshot();
+        let mut cache = RowCache::default();
+        let row_views = cache
+            .update(&snapshot)
+            .iter()
+            .map(|row| {
+                let row = row.clone();
+                cx.new(|_| RowView {
+                    row,
+                    shaped: Rc::default(),
+                    metrics,
+                })
+            })
+            .collect();
+        let (x, y) = snapshot.cursor;
+        let cursor = cx.new(|_| CursorView {
+            position: (x, y),
+            cell: snapshot.cells[y * cols + x],
+            metrics,
+        });
+        cx.new(|_| RowGrid {
+            emulator,
+            rows: cache,
+            row_views,
+            cursor,
+            metrics,
+        })
+    }
+
+    /// Takes the emulator's next snapshot and notifies the rows that changed.
+    fn advance(&mut self, cx: &mut Context<Self>) {
+        self.emulator.advance();
+        let snapshot = self.emulator.snapshot();
+        let rows = self.rows.update(&snapshot);
+        for (view, row) in self.row_views.iter().zip(rows) {
+            if !Arc::ptr_eq(&view.read(cx).row, row) {
+                view.update(cx, |view, cx| {
+                    view.row = row.clone();
+                    view.shaped = Rc::default();
+                    cx.notify();
+                });
+            }
+        }
+        let (x, y) = snapshot.cursor;
+        let cell = snapshot.cells[y * snapshot.cols + x];
+        self.cursor.update(cx, |cursor, cx| {
+            if cursor.position != (x, y) || cursor.cell != cell {
+                cursor.position = (x, y);
+                cursor.cell = cell;
+                cx.notify();
+            }
+        });
+    }
+}
+
+impl Render for RowGrid {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let height = px(self.metrics.height);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(gpui::black())
+            .child(toolbar())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .bg(color(DEFAULT_BG))
+                    .children(self.row_views.iter().map(|view| {
+                        AnyView::from(view.clone())
+                            .cached(gpui::StyleRefinement::default().w_full().h(height))
+                    }))
+                    .child(
+                        AnyView::from(self.cursor.clone()).cached(
+                            gpui::StyleRefinement::default()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                        ),
+                    ),
+            )
+    }
+}
+
+impl Render for RowView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let row = self.row.clone();
+        let shaped = self.shaped.clone();
+        let metrics = self.metrics;
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                let Metrics { width, height, .. } = metrics;
+                for span in &row.backgrounds {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(bounds.left() + px(span.column as f32 * width), bounds.top()),
+                            size(px(span.columns as f32 * width), px(height)),
+                        ),
+                        color(span.color),
+                    ));
+                }
+                let mut shaped = shaped.borrow_mut();
+                let lines = shaped.get_or_insert_with(|| {
+                    row.text
+                        .iter()
+                        .map(|run| shape(&run.text, base_font(), run.foreground, run.flags, window))
+                        .collect()
+                });
+                for (run, line) in row.text.iter().zip(lines.iter()) {
+                    let origin = point(bounds.left() + px(run.column as f32 * width), bounds.top());
+                    draw(line, origin, metrics, window, cx);
+                }
+            },
+        )
+        .size_full()
+    }
+}
+
+impl Render for CursorView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (x, y) = self.position;
+        let cell = self.cell;
+        let metrics = self.metrics;
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                let origin = point(
+                    bounds.left() + px(x as f32 * metrics.width),
+                    bounds.top() + px(y as f32 * metrics.height),
+                );
+                let full = Bounds::new(origin, size(px(metrics.width), px(metrics.height)));
+                window.paint_quad(fill(full, color(DEFAULT_FG)));
+                if cell.ch != ' ' {
+                    let line = shape(&cell.ch.to_string(), base_font(), cell.bg, 0, window);
+                    draw(&line, origin, metrics, window, cx);
+                }
+            },
+        )
+        .size_full()
+    }
+}
+
+fn toolbar() -> impl IntoElement {
+    div()
+        .h(px(TOOLBAR_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .text_sm()
+        .text_color(gpui::white())
+        .child("survival-01")
+        .child(div().text_color(color(GREEN)).child("Connected"))
+        .child(div().flex_1())
+        .child("Reconnect")
+        .child("Disconnect")
 }
