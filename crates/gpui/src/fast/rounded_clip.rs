@@ -149,7 +149,7 @@ pub(crate) struct SceneClips {
     pub(crate) spare: Option<Box<Scene>>,
     /// The clip groups' scenes of the last frame compiled here, cleared, in
     /// the order their scopes began, to compile the next frame's groups into.
-    pub(crate) spare_groups: Vec<Scene>,
+    pub(crate) spare_groups: Vec<std::rc::Rc<Scene>>,
 }
 
 impl SceneClips {

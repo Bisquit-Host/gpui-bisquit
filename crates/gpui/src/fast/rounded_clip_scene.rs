@@ -8,7 +8,7 @@
 //! Renderers evaluate the independent padding edges in colour fragments;
 //! rounded groups do not allocate intermediate render targets.
 
-use std::mem;
+use std::{mem, rc::Rc};
 
 use crate::fast::rounded_clip::{ClipOperation, Shape};
 use crate::{
@@ -36,25 +36,17 @@ pub(crate) fn compile(scene: &mut Scene) {
         .cloned()
         .collect();
     let mut spare_groups = mem::take(&mut scene.fast_rounded_clip.spare_groups).into_iter();
-    let mut new_scene = || {
-        let mut scene = spare_groups.next().unwrap_or_default();
-        scene.layers.frames.clone_from(&layers);
-        scene
+    let mut new_group = || {
+        let mut group = spare_groups.next().unwrap_or_default();
+        unshared(&mut group).layers.frames.clone_from(&layers);
+        group
     };
     let holds_backdrop = scopes_holding_backdrops(&operations);
     let mut begins = 0;
-    let root = match scene.fast_rounded_clip.spare.take() {
-        Some(mut root) => {
-            root.layers.frames.clone_from(&layers);
-            *root
-        }
-        None => {
-            let mut root = Scene::default();
-            root.layers.frames.clone_from(&layers);
-            root
-        }
-    };
-    let mut stack = vec![root];
+    let mut root = scene.fast_rounded_clip.spare.take().unwrap_or_default();
+    root.layers.frames.clone_from(&layers);
+    // The groups open around the operation at hand, innermost last.
+    let mut open: Vec<Rc<Scene>> = Vec::new();
     let mut shapes = Vec::new();
     let mut redundant = Vec::new();
     for operation in &operations {
@@ -68,7 +60,7 @@ pub(crate) fn compile(scene: &mut Scene) {
                 redundant.push(inline);
                 shapes.push(*shape);
                 if !inline {
-                    stack.push(new_scene());
+                    open.push(new_group());
                 }
             }
             PaintOperation::FastRoundedClip(ClipOperation::End) => {
@@ -76,13 +68,14 @@ pub(crate) fn compile(scene: &mut Scene) {
                 if redundant.pop().expect("rounded clip ownership") {
                     continue;
                 }
-                let mut child = stack.pop().expect("rounded clip scene");
-                if child.is_empty() {
+                let mut child = open.pop().expect("rounded clip scene");
+                let group = unshared(&mut child);
+                if group.is_empty() {
                     continue;
                 }
-                child.layers.frames.push(geometry(shape));
-                child.finish();
-                let parent = stack.last_mut().expect("parent rounded clip scene");
+                group.layers.frames.push(geometry(shape));
+                group.finish();
+                let parent = innermost(&mut root, &mut open);
                 let key = LayerKey(0x0100_0000 + parent.layers.frames.len() as u32);
                 parent.layers.frames.push(LayerFrame {
                     key,
@@ -113,31 +106,45 @@ pub(crate) fn compile(scene: &mut Scene) {
                     },
                 });
             }
-            PaintOperation::Primitive(primitive) => match stack.as_mut_slice() {
-                [root] => insert_drawn(root, primitive),
-                [.., group] => group.insert_primitive(primitive.clone()),
-                [] => unreachable!("the root scene is never popped"),
+            PaintOperation::Primitive(primitive) => match open.last_mut() {
+                Some(group) => unshared(group).insert_primitive(primitive.clone()),
+                None => insert_drawn(&mut root, primitive),
             },
-            PaintOperation::StartLayer(bounds) => stack.last_mut().unwrap().push_layer(*bounds),
-            PaintOperation::EndLayer => stack.last_mut().unwrap().pop_layer(),
+            PaintOperation::StartLayer(bounds) => {
+                innermost(&mut root, &mut open).push_layer(*bounds)
+            }
+            PaintOperation::EndLayer => innermost(&mut root, &mut open).pop_layer(),
         }
     }
     assert!(
-        shapes.is_empty() && stack.len() == 1,
+        shapes.is_empty() && open.is_empty(),
         "balanced rounded clips"
     );
-    let mut compiled = stack.pop().unwrap();
-    compiled.paint_operations = operations;
-    compiled.fast_rounded_clip = mem::take(&mut scene.fast_rounded_clip);
-    compiled.fast_rounded_clip.compiled = true;
-    compiled.sort_scratch = mem::take(&mut scene.sort_scratch);
+    root.paint_operations = operations;
+    root.fast_rounded_clip = mem::take(&mut scene.fast_rounded_clip);
+    root.fast_rounded_clip.compiled = true;
+    root.sort_scratch = mem::take(&mut scene.sort_scratch);
     // The next frame painted into this scene replays the orderings this one
     // was painted with, and the next compiled here those of this root.
-    mem::swap(&mut compiled.primitive_bounds, &mut scene.primitive_bounds);
-    let mut painted = mem::replace(scene, compiled);
+    mem::swap(&mut root.primitive_bounds, &mut scene.primitive_bounds);
+    mem::swap(scene, &mut *root);
+    let mut painted = root;
     painted.clear();
     painted.stretch = None;
-    scene.fast_rounded_clip.spare = Some(Box::new(painted));
+    scene.fast_rounded_clip.spare = Some(painted);
+}
+
+/// The scene of the innermost open group, or the root's when none is open.
+fn innermost<'a>(root: &'a mut Scene, open: &'a mut [Rc<Scene>]) -> &'a mut Scene {
+    match open.last_mut() {
+        Some(group) => unshared(group),
+        None => root,
+    }
+}
+
+/// A group's scene while it is being compiled, which nothing else holds yet.
+fn unshared(group: &mut Rc<Scene>) -> &mut Scene {
+    Rc::get_mut(group).expect("a clip group being compiled is not shared")
 }
 
 /// Inserts `primitive` into the root scene being compiled as
@@ -201,16 +208,19 @@ pub(crate) fn reclaim_groups(scene: &mut Scene) {
     scene.fast_rounded_clip.spare_groups = groups;
 }
 
-fn reclaim_from(frames: &mut Vec<LayerFrame>, groups: &mut Vec<Scene>) {
-    for mut frame in frames.drain(..) {
+fn reclaim_from(frames: &mut Vec<LayerFrame>, groups: &mut Vec<Rc<Scene>>) {
+    for frame in frames.drain(..) {
         if frame.tile_size != 0 || frame.key == GEOMETRY_KEY {
             continue;
         }
-        let Some(mut group) = frame.content.take_scene() else {
+        let Some(mut group) = frame.content.into_scene() else {
             continue;
         };
-        let mut nested = mem::take(&mut group.layers.frames);
-        group.clear();
+        let Some(scene) = Rc::get_mut(&mut group) else {
+            continue;
+        };
+        let mut nested = mem::take(&mut scene.layers.frames);
+        scene.clear();
         groups.push(group);
         reclaim_from(&mut nested, groups);
     }
