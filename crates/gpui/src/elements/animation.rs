@@ -35,7 +35,7 @@ impl Animation {
             duration,
             oneshot: true,
             synced: false,
-            easing: Rc::new(linear),
+            easing: crate::fast::misc::linear_easing::shared(),
             max_fps: None,
         }
     }
