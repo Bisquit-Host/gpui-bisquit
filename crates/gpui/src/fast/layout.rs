@@ -13,7 +13,7 @@ use std::{
     any::Any,
     cell::{Cell, RefCell},
     fmt::Debug,
-    hash::{Hash as _, Hasher as _},
+    hash::Hasher as _,
     mem,
     rc::Rc,
 };
@@ -1355,114 +1355,118 @@ pub(crate) fn stretch_retained_auto_size_to_fill(
 /// It has to read exactly the fields [`ToTaffy`](crate::taffy::ToTaffy) does:
 /// a field it misses leaves a retained node with a stale style whenever only
 /// that field changes. Debug builds check every match against a full conversion.
+///
+/// Every node of every frame is fingerprinted, so each length, and each group
+/// of small fields, is packed into one word, without loss, and the hasher
+/// takes one round per word.
 fn layout_fingerprint(style: &Style, rem_size: Pixels, scale_factor: f32) -> u64 {
-    fn absolute(hasher: &mut FxHasher, length: &AbsoluteLength) {
+    fn absolute(length: &AbsoluteLength) -> u64 {
         match length {
-            AbsoluteLength::Pixels(pixels) => (0u8, pixels.0.to_bits()).hash(hasher),
-            AbsoluteLength::Rems(rems) => (1u8, rems.0.to_bits()).hash(hasher),
+            AbsoluteLength::Pixels(pixels) => pixels.0.to_bits() as u64,
+            AbsoluteLength::Rems(rems) => 1 << 32 | rems.0.to_bits() as u64,
         }
     }
-    fn definite(hasher: &mut FxHasher, length: &DefiniteLength) {
+    fn definite(length: &DefiniteLength) -> u64 {
         match length {
-            DefiniteLength::Absolute(length) => {
-                0u8.hash(hasher);
-                absolute(hasher, length);
-            }
-            DefiniteLength::Fraction(fraction) => (1u8, fraction.to_bits()).hash(hasher),
+            DefiniteLength::Absolute(length) => absolute(length),
+            DefiniteLength::Fraction(fraction) => 2 << 32 | fraction.to_bits() as u64,
         }
     }
-    fn length(hasher: &mut FxHasher, length: &Length) {
+    fn length(length: &Length) -> u64 {
         match length {
-            Length::Definite(length) => {
-                0u8.hash(hasher);
-                definite(hasher, length);
-            }
-            Length::Auto => 1u8.hash(hasher),
+            Length::Definite(length) => definite(length),
+            Length::Auto => 3 << 32,
         }
     }
     fn edges<T: Clone + Debug + Default + PartialEq>(
         hasher: &mut FxHasher,
         edges: &Edges<T>,
-        each: fn(&mut FxHasher, &T),
+        word: fn(&T) -> u64,
     ) {
-        each(hasher, &edges.top);
-        each(hasher, &edges.right);
-        each(hasher, &edges.bottom);
-        each(hasher, &edges.left);
+        hasher.write_u64(word(&edges.top));
+        hasher.write_u64(word(&edges.right));
+        hasher.write_u64(word(&edges.bottom));
+        hasher.write_u64(word(&edges.left));
     }
     fn sizes<T: Clone + Debug + Default + PartialEq>(
         hasher: &mut FxHasher,
         size: &Size<T>,
-        each: fn(&mut FxHasher, &T),
+        word: fn(&T) -> u64,
     ) {
-        each(hasher, &size.width);
-        each(hasher, &size.height);
+        hasher.write_u64(word(&size.width));
+        hasher.write_u64(word(&size.height));
     }
-    fn placement(hasher: &mut FxHasher, placement: &crate::GridPlacement) {
+    /// 18 bits, never 0.
+    fn placement(placement: &crate::GridPlacement) -> u64 {
         match placement {
-            crate::GridPlacement::Line(line) => (0u8, *line).hash(hasher),
-            crate::GridPlacement::Span(span) => (1u8, *span).hash(hasher),
-            crate::GridPlacement::Auto => 2u8.hash(hasher),
+            crate::GridPlacement::Line(line) => 1 << 16 | *line as u16 as u64,
+            crate::GridPlacement::Span(span) => 2 << 16 | *span as u64,
+            crate::GridPlacement::Auto => 3 << 16,
         }
     }
-    fn template(hasher: &mut FxHasher, template: &Option<GridTemplate>) {
+    /// 19 bits.
+    fn template(template: &Option<GridTemplate>) -> u64 {
         match template {
             Some(template) => {
-                (1u8, template.repeat).hash(hasher);
-                mem::discriminant(&template.min_size).hash(hasher);
+                let min_size = match template.min_size {
+                    crate::GridTemplateMinSize::Zero => 0,
+                    crate::GridTemplateMinSize::MinContent => 1,
+                    crate::GridTemplateMinSize::MaxContent => 2,
+                };
+                1 << 18 | min_size << 16 | template.repeat as u64
             }
-            None => 0u8.hash(hasher),
+            None => 0,
         }
+    }
+    /// 4 bits: 0 for none, the variant's index plus one otherwise.
+    fn optional<T: Copy>(value: Option<T>, index: fn(T) -> u64) -> u64 {
+        value.map_or(0, |value| index(value) + 1)
     }
 
     let mut hasher = FxHasher::default();
     let hasher = &mut hasher;
-    rem_size.0.to_bits().hash(hasher);
-    scale_factor.to_bits().hash(hasher);
+    hasher.write_u64((rem_size.0.to_bits() as u64) << 32 | scale_factor.to_bits() as u64);
 
-    mem::discriminant(&style.display).hash(hasher);
-    mem::discriminant(&style.overflow.x).hash(hasher);
-    mem::discriminant(&style.overflow.y).hash(hasher);
-    absolute(hasher, &style.scrollbar_width);
-    mem::discriminant(&style.position).hash(hasher);
+    hasher.write_u64(
+        style.display as u64
+            | (style.overflow.x as u64) << 4
+            | (style.overflow.y as u64) << 8
+            | (style.position as u64) << 12
+            | optional(style.align_items, |x| x as u64) << 16
+            | optional(style.align_self, |x| x as u64) << 20
+            | optional(style.align_content, |x| x as u64) << 24
+            | optional(style.justify_content, |x| x as u64) << 28
+            | (style.flex_direction as u64) << 32
+            | (style.flex_wrap as u64) << 36,
+    );
+    hasher.write_u64(absolute(&style.scrollbar_width));
     edges(hasher, &style.inset, length);
     sizes(hasher, &style.size, length);
     sizes(hasher, &style.min_size, length);
     sizes(hasher, &style.max_size, length);
-    style.aspect_ratio.map(f32::to_bits).hash(hasher);
+    hasher.write_u64(
+        style
+            .aspect_ratio
+            .map_or(1 << 32, |ratio| ratio.to_bits() as u64),
+    );
     edges(hasher, &style.margin, length);
     edges(hasher, &style.padding, definite);
     edges(hasher, &style.border_widths, absolute);
-    style
-        .align_items
-        .map(|x| mem::discriminant(&x))
-        .hash(hasher);
-    style.align_self.map(|x| mem::discriminant(&x)).hash(hasher);
-    style
-        .align_content
-        .map(|x| mem::discriminant(&x))
-        .hash(hasher);
-    style
-        .justify_content
-        .map(|x| mem::discriminant(&x))
-        .hash(hasher);
     sizes(hasher, &style.gap, definite);
-    mem::discriminant(&style.flex_direction).hash(hasher);
-    mem::discriminant(&style.flex_wrap).hash(hasher);
-    length(hasher, &style.flex_basis);
-    style.flex_grow.to_bits().hash(hasher);
-    style.flex_shrink.to_bits().hash(hasher);
-    template(hasher, &style.grid_rows);
-    template(hasher, &style.grid_cols);
+    hasher.write_u64(length(&style.flex_basis));
+    hasher.write_u64((style.flex_grow.to_bits() as u64) << 32 | style.flex_shrink.to_bits() as u64);
+    hasher.write_u64(template(&style.grid_rows) << 32 | template(&style.grid_cols));
     match &style.grid_location {
         Some(location) => {
-            1u8.hash(hasher);
-            for line in [&location.row, &location.column] {
-                placement(hasher, &line.start);
-                placement(hasher, &line.end);
-            }
+            hasher.write_u64(placement(&location.row.start) << 32 | placement(&location.row.end));
+            hasher.write_u64(
+                placement(&location.column.start) << 32 | placement(&location.column.end),
+            );
         }
-        None => 0u8.hash(hasher),
+        None => {
+            hasher.write_u64(0);
+            hasher.write_u64(0);
+        }
     }
     hasher.finish()
 }
