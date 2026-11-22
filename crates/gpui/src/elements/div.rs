@@ -1988,10 +1988,9 @@ impl InteractiveElement for Div {
 impl ParentElement for Div {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         #[cfg(feature = "stacker")]
-        self.children
-            .extend(elements.into_iter().map(StackSafe::new));
+        crate::fast::children::extend(&mut self.children, elements.into_iter().map(StackSafe::new));
         #[cfg(not(feature = "stacker"))]
-        self.children.extend(elements);
+        crate::fast::children::extend(&mut self.children, elements);
     }
 }
 
