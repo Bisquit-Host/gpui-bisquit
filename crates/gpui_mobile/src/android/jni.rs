@@ -150,6 +150,33 @@ pub fn activity<'local>(env: &jni::Env<'local>) -> Result<JObject<'local>, Strin
     Ok(unsafe { JObject::from_raw(env, ptr as jni::sys::jobject) })
 }
 
+/// [`activity`] with a number that changes whenever another Activity is
+/// installed, so a caller can keep method IDs it looked up on its class.
+pub(crate) fn activity_with_generation<'local>(
+    env: &jni::Env<'local>,
+) -> Result<(JObject<'local>, u64), String> {
+    let (ptr, generation) = match ANDROID_APP.get() {
+        Some(app) => (app.activity_as_ptr(), 0),
+        None => {
+            let slot = HOST_ACTIVITY.lock().expect("poisoned");
+            let ptr = slot
+                .current
+                .as_ref()
+                .map_or(std::ptr::null_mut(), |activity| {
+                    activity.as_raw() as *mut c_void
+                });
+            (ptr, slot.generation)
+        }
+    };
+    if ptr.is_null() {
+        return Err("Activity not available".into());
+    }
+    Ok((
+        unsafe { JObject::from_raw(env, ptr as jni::sys::jobject) },
+        generation,
+    ))
+}
+
 /// Convert a Java String (`JObject` wrapping a `java.lang.String`) to a Rust `String`.
 ///
 /// Returns an empty string on null or error.
@@ -290,11 +317,14 @@ static HOST_VM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static HOST_ACTIVITY: Mutex<HostActivity> = Mutex::new(HostActivity {
     current: None,
     previous: None,
+    generation: 0,
 });
 
 struct HostActivity {
     current: Option<jni::refs::Global<JObject<'static>>>,
     previous: Option<jni::refs::Global<JObject<'static>>>,
+    /// Counts installed Activities, for [`activity_with_generation`].
+    generation: u64,
 }
 
 /// Register the current Activity when running without `android-activity`.
@@ -317,6 +347,7 @@ pub fn set_host_activity(env: &mut jni::Env<'_>, activity: &JObject<'_>) -> Resu
     let mut slot = HOST_ACTIVITY.lock().expect("poisoned");
     slot.previous = slot.current.take();
     slot.current = Some(global);
+    slot.generation += 1;
     // Chrome applies to a particular Window; the replacement Activity has a
     // different Window even if the requested style is unchanged.
     *LAST_CHROME_STYLE.lock().expect("poisoned") = None;

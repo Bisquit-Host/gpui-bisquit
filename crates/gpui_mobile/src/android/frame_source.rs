@@ -47,7 +47,7 @@
 //! available to the vsync thread) the pacer spaces frames by a 60 Hz clock.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ptr,
     sync::{
         atomic::{AtomicBool, AtomicPtr, Ordering},
@@ -71,6 +71,10 @@ const REFRESH_INTERVAL: Duration = Duration::from_micros(16_667);
 thread_local! {
     /// The loop thread's pacer, installed by [`install`].
     static PACER: RefCell<Option<FramePacer>> = const { RefCell::new(None) };
+
+    /// `gpuiRequestVsync`, with the activity generation whose class it was
+    /// looked up on.
+    static REQUEST_VSYNC: Cell<Option<(u64, jni::objects::JMethodID)>> = const { Cell::new(None) };
 }
 
 /// The loop thread's `ALooper`, for [`wake`] from other threads.
@@ -212,15 +216,38 @@ pub(crate) fn host_vsync() {
     wake_looper(&MAIN_LOOPER);
 }
 
+/// Runs on every frame request, so the method is looked up once per activity.
 fn post_activity_vsync() -> bool {
     let posted = super::jni::with_env(|env| {
-        let activity = super::jni::activity(env)?;
-        env.call_method(
-            &activity,
-            jni::jni_str!("gpuiRequestVsync"),
-            jni::jni_sig!("()V"),
-            &[],
-        )
+        let (activity, generation) = super::jni::activity_with_generation(env)?;
+        let method = match REQUEST_VSYNC.get() {
+            Some((cached, method)) if cached == generation => method,
+            _ => {
+                let method = env.get_object_class(&activity).and_then(|class| {
+                    env.get_method_id(
+                        &class,
+                        jni::jni_str!("gpuiRequestVsync"),
+                        jni::jni_sig!("()V"),
+                    )
+                });
+                let method = method.map_err(|error| {
+                    env.exception_clear();
+                    error.to_string()
+                })?;
+                REQUEST_VSYNC.set(Some((generation, method)));
+                method
+            }
+        };
+        // SAFETY: `method` is `void gpuiRequestVsync()`, looked up on the class
+        // of this generation's activity, and is called without arguments.
+        unsafe {
+            env.call_method_unchecked(
+                &activity,
+                method,
+                jni::signature::ReturnType::Primitive(jni::signature::Primitive::Void),
+                &[],
+            )
+        }
         .map_err(|error| {
             env.exception_clear();
             error.to_string()
