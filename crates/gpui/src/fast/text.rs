@@ -106,11 +106,11 @@ impl TextMeasureInputs {
     }
 
     /// The runs the text is shaped and painted with.
-    fn runs(&self) -> Cow<'_, [TextRun]> {
+    fn runs(&self) -> Runs<'_> {
         if self.plain() {
-            Cow::Owned(vec![self.text_style.to_run(self.text.len())])
+            Runs::Plain([self.text_style.to_run(self.text.len())])
         } else {
-            Cow::Borrowed(&self.runs)
+            Runs::Given(&self.runs)
         }
     }
 
@@ -171,6 +171,25 @@ impl TextMeasureInputs {
                 .iter()
                 .filter(|run| run.len > 0)
                 .map(decoration_of))
+    }
+}
+
+/// [`TextMeasureInputs::runs`]: plain text's one run is made in place, as
+/// measuring and recoloring plain text would otherwise allocate a vector
+/// for it every time.
+enum Runs<'a> {
+    Plain([TextRun; 1]),
+    Given(&'a [TextRun]),
+}
+
+impl std::ops::Deref for Runs<'_> {
+    type Target = [TextRun];
+
+    fn deref(&self) -> &[TextRun] {
+        match self {
+            Runs::Plain(run) => run,
+            Runs::Given(runs) => runs,
+        }
     }
 }
 
