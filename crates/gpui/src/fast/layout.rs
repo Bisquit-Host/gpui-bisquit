@@ -651,7 +651,21 @@ impl TaffyLayoutEngine {
             .retained
             .get_mut(&key)
             .expect("a claimed key is always present");
-        if node.style_fingerprint == fingerprint {
+        let restyled = mem::replace(&mut node.style_fingerprint, fingerprint) != fingerprint;
+        self.apply_fingerprinted_style(id, restyled, style, rem_size, scale_factor);
+    }
+
+    /// [`Self::apply_requested_style`] once the node's fingerprint has been
+    /// brought up to date: `restyled` when it changed.
+    fn apply_fingerprinted_style(
+        &mut self,
+        id: LayoutId,
+        restyled: bool,
+        style: &Style,
+        rem_size: Pixels,
+        scale_factor: f32,
+    ) {
+        if !restyled {
             self.retention.stats.style_compares += 1;
             // A field `layout_fingerprint` fails to read would leave the node
             // with a stale style whenever only that field changed, and nothing
@@ -667,7 +681,6 @@ impl TaffyLayoutEngine {
             );
             return;
         }
-        node.style_fingerprint = fingerprint;
         self.apply_style(id, style.to_taffy(rem_size, scale_factor));
     }
 
@@ -1066,23 +1079,22 @@ pub(crate) fn request_retained_layout(
 ) -> LayoutId {
     let key = match engine.claim(key) {
         Claim::Reused(key, id) => {
-            engine.apply_requested_style(key, id, style, rem_size, scale_factor);
-            engine.apply_children(id, children);
-            // A node that measured itself on an earlier frame no longer does.
-            if engine
+            let fingerprint = layout_fingerprint(style, rem_size, scale_factor);
+            let node = engine
                 .retention
                 .retained
-                .get(&key)
-                .is_some_and(|node| node.measured)
-            {
-                let node = engine
-                    .retention
-                    .retained
-                    .get_mut(&key)
-                    .expect("a claimed key is always present");
-                node.measured = false;
+                .get_mut(&key)
+                .expect("a claimed key is always present");
+            let restyled = mem::replace(&mut node.style_fingerprint, fingerprint) != fingerprint;
+            // A node that measured itself on an earlier frame no longer does.
+            let unmeasured = mem::take(&mut node.measured);
+            if unmeasured {
                 node.measurement = None;
                 node.measure_log = None;
+            }
+            engine.apply_fingerprinted_style(id, restyled, style, rem_size, scale_factor);
+            engine.apply_children(id, children);
+            if unmeasured {
                 engine
                     .taffy
                     .set_node_context(id.into(), None)
