@@ -7,6 +7,7 @@ pub mod focusable;
 pub mod form;
 pub mod layout;
 pub mod list;
+pub mod media;
 pub mod nested_cached;
 pub mod paths;
 pub mod scroll;

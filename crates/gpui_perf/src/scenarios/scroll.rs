@@ -82,6 +82,9 @@ pub struct ScenarioAssets;
 
 impl AssetSource for ScenarioAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(avatar) = super::media::avatar(path) {
+            return Ok(Some(Cow::Owned(avatar)));
+        }
         let shape = match path {
             "icons/check.svg" => {
                 r#"<path d="M3 8l3 3 7-7" stroke="black" stroke-width="2" fill="none"/>"#
