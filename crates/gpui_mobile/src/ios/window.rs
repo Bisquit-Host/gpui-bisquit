@@ -1394,10 +1394,8 @@ impl PlatformWindow for IosWindow {
 
             let alert_style: i64 = 1; // UIAlertControllerStyleAlert
 
-            let title_str: *mut AnyObject =
-                msg_send![class!(NSString), stringWithUTF8String: title.as_ptr()];
-            let message_str: *mut AnyObject =
-                msg_send![class!(NSString), stringWithUTF8String: message.as_ptr()];
+            let title_str = crate::ios::util::nsstring(title);
+            let message_str = crate::ios::util::nsstring(message);
 
             let alert: *mut AnyObject = msg_send![
                 class!(UIAlertController),
@@ -1408,10 +1406,7 @@ impl PlatformWindow for IosWindow {
 
             // Add buttons
             for button in answers.iter() {
-                let button_title: *mut AnyObject = msg_send![
-                    class!(NSString),
-                    stringWithUTF8String: button.label().as_str().as_ptr()
-                ];
+                let button_title = crate::ios::util::nsstring(button.label().as_str());
 
                 let action_style: i64 = if button.is_cancel() { 1 } else { 0 }; // UIAlertActionStyleCancel or Default
 
