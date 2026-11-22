@@ -194,6 +194,9 @@ pub(crate) struct BackdropRenderer {
     uniform_capacity: u64,
     uniform_cursor: u64,
     uniform_data: Vec<u8>,
+    /// What `uniforms` holds, so a frame whose uniforms are the last
+    /// frame's (glass over scrolling content) skips writing them.
+    flushed: Vec<u8>,
     placeholder: Texture,
     /// Offscreen frame, used when the surface cannot be a copy source.
     offscreen: Option<Texture>,
@@ -492,6 +495,7 @@ impl BackdropRenderer {
             uniform_capacity,
             uniform_cursor: 0,
             uniform_data: Vec::new(),
+            flushed: Vec::new(),
             placeholder,
             offscreen: None,
             target: None,
@@ -527,6 +531,7 @@ impl BackdropRenderer {
         if needed > self.uniform_capacity {
             self.uniform_capacity = needed.next_power_of_two();
             self.uniforms = Self::uniform_buffer(device, self.uniform_capacity);
+            self.flushed.clear();
         }
         self.uniform_cursor = 0;
         self.uniform_data.clear();
@@ -600,9 +605,10 @@ impl BackdropRenderer {
         offset as u32
     }
 
-    pub(crate) fn flush_uniforms(&self, queue: &wgpu::Queue) {
-        if !self.uniform_data.is_empty() {
+    pub(crate) fn flush_uniforms(&mut self, queue: &wgpu::Queue) {
+        if !self.uniform_data.is_empty() && self.uniform_data != self.flushed {
             queue.write_buffer(&self.uniforms, 0, &self.uniform_data);
+            self.flushed.clone_from(&self.uniform_data);
         }
     }
 

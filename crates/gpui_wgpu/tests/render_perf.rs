@@ -171,6 +171,50 @@ fn backdrops_share_a_break_unless_their_source_changed() {
     );
 }
 
+/// Glass drawn after other frames has the pixels it has in a renderer's
+/// first frame, whether or not the frame before had the same glass.
+#[test]
+fn glass_follows_its_uniforms_across_frames() {
+    let Ok(mut renderer) = WgpuHeadlessRenderer::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let size = gpui::size(gpui::DevicePixels(200), gpui::DevicePixels(200));
+    let scene = |y: f32| {
+        let mut scene = Scene::default();
+        for (index, color) in [gpui::red(), gpui::blue(), gpui::green()]
+            .into_iter()
+            .enumerate()
+        {
+            let mut stripe = quad(0., 200., color);
+            stripe.bounds.origin.y = (index as f32 * 64.).into();
+            stripe.bounds.size.height = 64.0.into();
+            stripe.content_mask.bounds = stripe.bounds;
+            scene.insert_primitive(stripe);
+        }
+        let mut bar = glass(0, y, 0);
+        bar.effect.blur_radius = 8.;
+        bar.effect.corner_radius = 12.;
+        bar.effect.layer_scale = [1., 1.];
+        bar.effect.saturation = 1.;
+        bar.effect.opacity = 1.;
+        bar.effect.surface = [[1., 1., 1., 0.5]; 2];
+        scene.insert_primitive(bar);
+        scene.finish();
+        scene
+    };
+    let render = |renderer: &mut WgpuHeadlessRenderer, y| {
+        renderer
+            .render_scene_to_image(&scene(y), size)
+            .expect("frame rendered")
+            .into_raw()
+    };
+    for y in [40., 120., 120., 40.] {
+        let first = render(&mut WgpuHeadlessRenderer::new().expect("adapter"), y);
+        assert!(render(&mut renderer, y) == first, "glass at {y}");
+    }
+}
+
 #[test]
 #[ignore = "Requires a headless wgpu adapter; run with --ignored on a GPU host"]
 fn renderer_reuses_bindings_after_instance_counts_and_target_sizes_change() -> anyhow::Result<()> {
