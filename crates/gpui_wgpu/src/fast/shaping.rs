@@ -155,11 +155,16 @@ pub(crate) fn shaped_runs(
     runs
 }
 
-/// `ShapeLine::build` for ASCII text, which the bidi algorithm always resolves
-/// to one left-to-right paragraph at level 0. Leaves the ellipsis of an earlier
-/// line in place; layout reads it only when asked to ellipsize.
+/// `ShapeLine::build` for ASCII text without control characters other than
+/// tabs, which the bidi algorithm always resolves to one left-to-right
+/// paragraph at level 0. A paragraph separator (a carriage return, say) would
+/// start another span. Leaves the ellipsis of an earlier line in place; layout
+/// reads it only when asked to ellipsize.
 fn build(line: &mut ShapeLine, font_system: &mut FontSystem, text: &str, attrs_list: &AttrsList) {
-    if !text.is_ascii() {
+    let one_paragraph = text
+        .bytes()
+        .all(|byte| (b' '..0x7f).contains(&byte) || byte == b'\t');
+    if !one_paragraph {
         line.build(font_system, text, attrs_list, Shaping::Advanced, TAB_WIDTH);
         return;
     }
@@ -265,6 +270,13 @@ mod tests {
             "",
             "one two three four five six seven",
             "x",
+            "a\nb",
+            "line one\r\nline two",
+            "a\rb c",
+            "a\u{1c}b\u{1d}c\u{1e}d \u{1f}e",
+            "\n",
+            "tab\tthen\nnew\tline",
+            "nul\u{0}del\u{7f} esc\u{1b}[0m",
         ] {
             build(&mut reused, &mut font_system, text, &attrs_list);
             let fresh = ShapeLine::new(
