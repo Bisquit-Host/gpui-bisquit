@@ -39,3 +39,33 @@ fn an_image_clipped_out_of_view_is_not_uploaded(cx: &mut TestAppContext) {
         assert!(!window.sprite_atlas.contains(&key(&hidden)));
     });
 }
+
+#[test]
+fn a_string_names_the_resource_url_parsing_names() {
+    use std::str::FromStr as _;
+
+    for source in [
+        "avatars/0.png",
+        "oauth-google",
+        "https://cdn.example.com/icon.png",
+        "https://",
+        "C:\\icons\\a.png",
+        " \thttps://example.com",
+        "data:image/png;base64,AAAA",
+        "a:b",
+        ":",
+        "",
+    ] {
+        let parses = url::Url::from_str(source).is_ok();
+        assert_eq!(crate::fast::images::is_uri(source), parses, "{source:?}");
+        let resource = match crate::fast::images::source_of(source.into()) {
+            ImageSource::Resource(resource) => resource,
+            _ => unreachable!("a string is a resource"),
+        };
+        assert_eq!(
+            matches!(resource, crate::Resource::Uri(_)),
+            parses,
+            "{source:?}"
+        );
+    }
+}

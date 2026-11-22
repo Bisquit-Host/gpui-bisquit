@@ -16,7 +16,6 @@ use std::{
     io::{self},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    str::FromStr,
     sync::Arc,
     time::Duration,
 };
@@ -47,7 +46,7 @@ pub enum ImageSource {
 }
 
 fn is_uri(uri: &str) -> bool {
-    url::Url::from_str(uri).is_ok()
+    crate::fast::images::is_uri(uri)
 }
 
 impl From<SharedUri> for ImageSource {
@@ -78,7 +77,7 @@ impl From<String> for ImageSource {
 
 impl From<SharedString> for ImageSource {
     fn from(s: SharedString) -> Self {
-        s.as_ref().into()
+        crate::fast::images::source_of(s)
     }
 }
 
