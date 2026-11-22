@@ -13,8 +13,7 @@ use std::{f32::consts::TAU, time::Duration};
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _, Context, Entity, Hsla,
-    ImageSource, IntoElement, ObjectFit, Render, Resource, SharedString, Window, div, hsla, img,
-    prelude::*, px, svg,
+    IntoElement, ObjectFit, Render, SharedString, Window, div, hsla, img, prelude::*, px, svg,
 };
 
 pub fn scenarios() -> Vec<Box<dyn crate::Scenario>> {
@@ -118,12 +117,10 @@ fn row(ix: usize, server: &Server) -> AnyElement {
         .border_color(BORDER)
         .hover(|style| style.bg(BORDER))
         .child(
-            img(ImageSource::Resource(Resource::Embedded(
-                server.avatar.clone(),
-            )))
-            .size(px(28.))
-            .rounded_full()
-            .object_fit(ObjectFit::Cover),
+            img(server.avatar.clone())
+                .size(px(28.))
+                .rounded_full()
+                .object_fit(ObjectFit::Cover),
         )
         .child(
             div()
