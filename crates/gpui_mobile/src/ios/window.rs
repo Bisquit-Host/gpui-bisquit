@@ -1571,11 +1571,9 @@ impl PlatformWindow for IosWindow {
     }
 
     fn is_subpixel_rendering_supported(&self) -> bool {
-        let guard = self.renderer.lock();
-        guard
-            .as_ref()
-            .map(|r| r.supports_dual_source_blending())
-            .unwrap_or(false)
+        // iOS draws text with grayscale antialiasing, as the text system
+        // recommends for every font.
+        false
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
