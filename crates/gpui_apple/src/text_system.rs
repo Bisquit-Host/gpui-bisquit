@@ -392,7 +392,13 @@ impl AppleTextSystemState {
     }
 
     fn id_for_native_font(&mut self, requested_font: CTFont) -> FontId {
-        let postscript_name = requested_font.postscript_name();
+        let postscript_name = match crate::fast::text_system::loaded_font_id(
+            &self.font_ids_by_postscript_name,
+            &requested_font,
+        ) {
+            Ok(font_id) => return font_id,
+            Err(postscript_name) => postscript_name,
+        };
         if let Some(font_id) = self.font_ids_by_postscript_name.get(&postscript_name) {
             *font_id
         } else {

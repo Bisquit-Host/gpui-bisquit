@@ -5,7 +5,7 @@ use core_foundation::{
     attributed_string::{CFAttributedString, CFMutableAttributedString},
     base::{CFRange, CFType, TCFType},
     dictionary::CFDictionary,
-    string::CFString,
+    string::{CFString, CFStringRef},
 };
 use core_foundation_sys::{
     attributed_string::CFAttributedStringCreate,
@@ -14,10 +14,13 @@ use core_foundation_sys::{
         CFDictionaryCreate, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
     },
 };
-use core_text::{font::CTFont, string_attributes::kCTFontAttributeName};
+use core_text::{
+    font::{CTFont, CTFontRef},
+    string_attributes::kCTFontAttributeName,
+};
 use font_kit::font::Font as FontKitFont;
 use gpui::{FontId, FontRun, Pixels, px};
-use std::ffi::c_void;
+use std::{borrow::Cow, ffi::c_void};
 
 /// Each font at each size a line has been laid out at. CoreText keeps the
 /// caches it builds for shaping — the advances and glyphs of ASCII among
@@ -138,6 +141,34 @@ pub(crate) fn attributed_line(
     // SAFETY: a mutable attributed string is an attributed string; this retains it.
     let string = unsafe { CFAttributedString::wrap_under_get_rule(string.as_concrete_TypeRef()) };
     (string, max_ascent, max_descent)
+}
+
+/// The id of the loaded font with `font`'s PostScript name, or the name to
+/// load it under. The font of a shaped run is almost always loaded already,
+/// and its name is then looked up in place rather than copied into a
+/// `String` for every run of every line.
+pub(crate) fn loaded_font_id(
+    font_ids_by_postscript_name: &HashMap<String, FontId>,
+    font: &CTFont,
+) -> Result<FontId, String> {
+    unsafe extern "C" {
+        static kCTFontPostScriptNameKey: CFStringRef;
+        fn CTFontCopyName(font: CTFontRef, name_key: CFStringRef) -> CFStringRef;
+    }
+    // SAFETY: `font` is a live CTFont and the key a constant CoreText string;
+    // the name follows the create rule, and a font without one panics here as
+    // `CTFont::postscript_name` does.
+    let name = unsafe {
+        CFString::wrap_under_create_rule(CTFontCopyName(
+            font.as_concrete_TypeRef(),
+            kCTFontPostScriptNameKey,
+        ))
+    };
+    let name = Cow::from(&name);
+    font_ids_by_postscript_name
+        .get(&*name)
+        .copied()
+        .ok_or_else(|| name.into_owned())
 }
 
 /// Raises `max_ascent` and `max_descent` to `font`'s at `font_size`, as
