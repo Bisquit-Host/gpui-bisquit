@@ -959,9 +959,12 @@ impl AndroidPlatform {
 
     /// Drain all pending main-thread tasks synchronously.
     ///
-    /// Useful in headless tests where there is no real ALooper.
+    /// Useful in headless tests where there is no real ALooper. The tasks run
+    /// without the platform lock: they are GPUI code, which calls back into
+    /// the platform (clipboard, displays, executors).
     pub fn flush_main_thread_tasks(&self) {
-        self.state.lock().dispatcher.flush_main_thread_tasks();
+        let dispatcher = Arc::clone(&self.state.lock().dispatcher);
+        dispatcher.flush_main_thread_tasks();
     }
 }
 
