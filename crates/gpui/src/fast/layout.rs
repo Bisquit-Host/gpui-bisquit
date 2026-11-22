@@ -507,11 +507,6 @@ impl TaffyLayoutEngine {
         }
     }
 
-    /// Keeps the nodes retained under `keys` for another frame, as
-    /// [`Self::keep_retained`] does, but only if every one of them is still
-    /// retained and unclaimed this frame; otherwise keeps none of them and
-    /// returns false. A subtree whose layout is reused without being requested
-    /// again needs all of its nodes, just as they were.
     /// The layouts last computed for the retained nodes `keys`, to tell once
     /// layout is computed again whether it changed them. See
     /// [`Self::layouts_unchanged`].
@@ -560,6 +555,11 @@ impl TaffyLayoutEngine {
         })
     }
 
+    /// Keeps the nodes retained under `keys` for another frame, as
+    /// [`Self::keep_retained`] does, but only if every one of them is still
+    /// retained and unclaimed this frame; otherwise keeps none of them and
+    /// returns false. A subtree whose layout is reused without being requested
+    /// again needs all of its nodes, just as they were.
     pub(crate) fn try_keep_retained(&mut self, keys: &[u64]) -> bool {
         let frame = self.retention.frame;
         let robbed = &self.retention.robbed_parents;
