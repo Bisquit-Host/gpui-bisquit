@@ -13,7 +13,7 @@ use std::mem;
 use cosmic_text::{
     AttrsList, Ellipsize, FontSystem, Hinting, LayoutLine, ShapeLine, ShapeSpan, Shaping, Wrap,
 };
-use gpui::{LineLayout, Pixels};
+use gpui::{FontId, GlyphId, LineLayout, Pixels, ShapedGlyph, ShapedRun, point};
 
 use crate::cosmic_text_system::CosmicTextSystemState;
 
@@ -75,6 +75,69 @@ pub(crate) fn shape(
         Hinting::Disabled,
     );
     layout_lines
+}
+
+/// Groups a laid out line's glyphs into runs of one font, as upstream did,
+/// with each run's vector allocated once at its length instead of grown glyph
+/// by glyph.
+pub(crate) fn shaped_runs(
+    state: &mut CosmicTextSystemState,
+    layout: &LayoutLine,
+    font_size: Pixels,
+) -> Vec<ShapedRun> {
+    let mut runs: Vec<ShapedRun> = Vec::new();
+    for (ix, glyph) in layout.glyphs.iter().enumerate() {
+        let mut font_id = FontId(glyph.metadata);
+        let mut loaded_font = state.loaded_font(font_id);
+        if loaded_font.font.id() != glyph.font_id {
+            match state.font_id_for_cosmic_id(glyph.font_id) {
+                Ok(resolved_id) => {
+                    font_id = resolved_id;
+                    loaded_font = state.loaded_font(font_id);
+                }
+                Err(error) => {
+                    log::warn!(
+                        "failed to resolve cosmic font id {:?}: {error:#}",
+                        glyph.font_id
+                    );
+                    continue;
+                }
+            }
+        }
+        let is_emoji = loaded_font.is_known_emoji_font;
+
+        // HACK: Prevent crash caused by variation selectors.
+        if glyph.glyph_id == 3 && is_emoji {
+            continue;
+        }
+
+        let shaped_glyph = ShapedGlyph {
+            id: GlyphId(glyph.glyph_id as u32),
+            position: point(
+                (glyph.x + glyph.x_offset * f32::from(font_size)).into(),
+                (glyph.y - glyph.y_offset * f32::from(font_size)).into(),
+            ),
+            index: glyph.start,
+            is_emoji,
+        };
+
+        if let Some(last_run) = runs
+            .last_mut()
+            .filter(|last_run| last_run.font_id == font_id)
+        {
+            last_run.glyphs.push(shaped_glyph);
+        } else {
+            // Glyphs with the same requested and shaped font resolve to the same `FontId`.
+            let same_font = layout.glyphs[ix + 1..]
+                .iter()
+                .take_while(|next| next.metadata == glyph.metadata && next.font_id == glyph.font_id)
+                .count();
+            let mut glyphs = Vec::with_capacity(1 + same_font);
+            glyphs.push(shaped_glyph);
+            runs.push(ShapedRun { font_id, glyphs });
+        }
+    }
+    runs
 }
 
 /// `ShapeLine::build` for ASCII text, which the bidi algorithm always resolves
