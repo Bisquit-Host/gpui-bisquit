@@ -752,7 +752,10 @@ impl CosmicTextSystemState {
                 })
                 .collect();
 
-            let spans = if properties.fallback_chain.is_empty() {
+            let spans = if crate::fast::fallback_chain::only_primary(
+                &properties.fallback_chain,
+                &text[offs..run_end],
+            ) {
                 let mut spans = SmallVec::<[RunSpan; 4]>::new();
                 spans.push(RunSpan {
                     start: offs,
@@ -762,8 +765,12 @@ impl CosmicTextSystemState {
                 });
                 spans
             } else {
-                let loaded_fonts = &self.loaded_fonts;
-                let covers = |id: FontId, ch: char| charmap_covers(loaded_fonts, id, ch);
+                let charmaps = crate::fast::fallback_chain::Charmaps::new(
+                    &self.loaded_fonts,
+                    run.font_id,
+                    &properties.fallback_chain,
+                );
+                let covers = |id: FontId, ch: char| charmaps.covers(id, ch);
                 compute_run_spans(
                     text,
                     offs,
@@ -1123,12 +1130,6 @@ fn pick_covering_slot(
     fallback_chain
         .iter()
         .position(|(fb_id, _)| covers(*fb_id, ch))
-}
-
-fn charmap_covers(loaded_fonts: &[LoadedFont], id: FontId, ch: char) -> bool {
-    loaded_fonts
-        .get(id.0)
-        .is_some_and(|loaded| loaded.font.as_swash().charmap().map(ch) != 0)
 }
 
 fn cosmic_font_features(features: &FontFeatures) -> Result<CosmicFontFeatures> {

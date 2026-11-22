@@ -13,6 +13,7 @@ pub(crate) mod bind_groups;
 pub(crate) mod composition;
 pub(crate) mod dynamic_textures;
 pub(crate) mod emoji_fonts;
+pub(crate) mod fallback_chain;
 pub(crate) mod frame;
 pub(crate) mod globals;
 pub(crate) mod instance_upload;
