@@ -63,5 +63,7 @@ pub fn all_scenarios() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(scenarios::chat_patterns::scenarios());
     scenarios.extend(scenarios::nested_cached::scenarios());
     scenarios.extend(scenarios::media::scenarios());
+    scenarios.extend(scenarios::terminal::scenarios());
+    scenarios.extend(scenarios::console::scenarios());
     scenarios
 }

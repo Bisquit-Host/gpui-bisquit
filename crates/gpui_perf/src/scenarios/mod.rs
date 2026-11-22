@@ -3,6 +3,7 @@
 
 pub mod chat;
 pub mod chat_patterns;
+pub mod console;
 pub mod focusable;
 pub mod form;
 pub mod layout;
@@ -14,4 +15,5 @@ pub mod scroll;
 pub mod scrollbar;
 pub mod settings;
 pub mod table;
+pub mod terminal;
 pub mod workspace;
