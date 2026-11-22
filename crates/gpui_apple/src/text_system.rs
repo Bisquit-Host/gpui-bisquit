@@ -4,7 +4,6 @@ use core_foundation::{
     array::{CFArray, CFArrayRef},
     base::TCFType,
     number::CFNumber,
-    string::CFString,
 };
 use core_graphics::{
     base::{CGFloat, CGGlyph, kCGImageAlphaPremultipliedLast},
@@ -48,7 +47,7 @@ use std::{borrow::Cow, char, convert::TryFrom, sync::Arc};
 
 #[cfg(target_os = "macos")]
 use {
-    core_foundation::base::CFType,
+    core_foundation::{base::CFType, string::CFString},
     gpui::{Hsla, Rgba},
     std::sync::OnceLock,
 };
