@@ -62,9 +62,6 @@ use ndk::native_window::NativeWindow;
 use super::platform::{AndroidPlatform, SharedPlatform};
 use crate::android::{AndroidKeyEvent, TouchPoint};
 
-/// The render thread's `ALooper`, so other threads can wake it.
-static LOOPER: Mutex<Option<LooperPtr>> = Mutex::new(None);
-
 /// Commands posted from the Java UI thread, drained on the render thread.
 static COMMANDS: Mutex<Vec<Command>> = Mutex::new(Vec::new());
 
@@ -151,10 +148,6 @@ fn install_prewarmed_gpu(platform: &AndroidPlatform) -> bool {
     true
 }
 
-struct LooperPtr(*mut ndk_sys::ALooper);
-// SAFETY: `ALooper_wake` is documented as safe to call from any thread.
-unsafe impl Send for LooperPtr {}
-
 enum Command {
     SurfaceCreated {
         owner: u64,
@@ -206,22 +199,22 @@ struct HostApp {
     handle: Option<ApplicationHandle>,
 }
 
+/// Queues `command` and wakes the render thread, unless commands were already
+/// queued: the wake for the first of them is still to reach the looper, and the
+/// drain that follows it takes them all.
 fn post(command: Command) {
-    COMMANDS.lock().expect("poisoned").push(command);
-    wake_render_thread();
-}
-
-fn wake_render_thread() {
-    if let Some(looper) = LOOPER.lock().expect("poisoned").as_ref() {
-        // SAFETY: the pointer stays valid for the lifetime of the render thread,
-        // which is the lifetime of the process.
-        unsafe { ndk_sys::ALooper_wake(looper.0) };
+    let mut commands = COMMANDS.lock().expect("poisoned");
+    let was_empty = commands.is_empty();
+    commands.push(command);
+    drop(commands);
+    if was_empty {
+        super::frame_source::wake();
     }
 }
 
 /// Wake the process-lived render thread after host state changes.
 pub fn wake() {
-    wake_render_thread();
+    super::frame_source::wake();
 }
 
 /// Convert a live Java Surface to an owned native-window reference.
@@ -302,7 +295,6 @@ fn render_thread(launch: Launch) {
         !looper.is_null(),
         "ALooper_prepare failed; AndroidDispatcher requires a looper on this thread"
     );
-    *LOOPER.lock().expect("poisoned") = Some(LooperPtr(looper));
     log::info!("gpui-main: render thread started, looper={looper:p}");
     super::frame_source::install();
 
