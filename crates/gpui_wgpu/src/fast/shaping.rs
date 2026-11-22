@@ -6,12 +6,15 @@
 //! and shapes an ellipsis, which GPUI never asks cosmic-text to draw: for a
 //! short label that ellipsis is a seventh of the shaping. Here one `ShapeLine`
 //! and its layout buffers are kept for the next line, and a line of ASCII text,
-//! which is always one left-to-right run, is shaped as that one span.
+//! which is always one left-to-right run, is shaped as that one span. A line in
+//! one font hands cosmic-text its attributes as defaults rather than as a span,
+//! so they are not looked up in a range map for every glyph.
 
-use std::mem;
+use std::{mem, ops::Range};
 
 use cosmic_text::{
-    AttrsList, Ellipsize, FontSystem, Hinting, LayoutLine, ShapeLine, ShapeSpan, Shaping, Wrap,
+    Attrs, AttrsList, Ellipsize, FontSystem, Hinting, LayoutLine, ShapeLine, ShapeSpan, Shaping,
+    Wrap,
 };
 use gpui::{FontId, GlyphId, LineLayout, Pixels, ShapedGlyph, ShapedRun, point};
 
@@ -36,6 +39,18 @@ impl ShapeScratch {
     ) -> LineLayout {
         self.layout_lines = layout_lines;
         layout
+    }
+}
+
+/// `AttrsList::add_span`, except that the first span, when it covers the whole
+/// line, becomes the list's defaults. cosmic-text looks a glyph's attributes up
+/// in the spans for every glyph and grapheme it shapes; with none it reads the
+/// defaults straight away, which are then those same attributes.
+pub(crate) fn add_span(list: &mut AttrsList, range: Range<usize>, attrs: &Attrs, line_len: usize) {
+    if range == (0..line_len) && list.spans_iter().next().is_none() {
+        *list = AttrsList::new(attrs);
+    } else {
+        list.add_span(range, attrs);
     }
 }
 
@@ -222,13 +237,17 @@ mod tests {
         format!("{lines:?}")
     }
 
-    #[test]
-    fn a_reused_line_lays_out_as_a_new_one() {
+    fn font_system() -> FontSystem {
         let mut database = fontdb::Database::new();
         database.load_font_source(fontdb::Source::Binary(Arc::new(include_bytes!(
             "../../../../assets/fonts/lilex/Lilex-Regular.ttf"
         ))));
-        let mut font_system = FontSystem::new_with_locale_and_db("en-US".into(), database);
+        FontSystem::new_with_locale_and_db("en-US".into(), database)
+    }
+
+    #[test]
+    fn a_reused_line_lays_out_as_a_new_one() {
+        let mut font_system = font_system();
         let attrs_list = AttrsList::new(&Attrs::new().family(Family::Name("Lilex")));
         let mut buffer = ShapeBuffer::default();
         let mut reused = ShapeLine::new(
@@ -258,6 +277,30 @@ mod tests {
             assert_eq!(
                 layout(&reused, &mut buffer),
                 layout(&fresh, &mut buffer),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_span_over_the_whole_line_lays_out_as_one_in_the_spans() {
+        let mut font_system = font_system();
+        let mut buffer = ShapeBuffer::default();
+        let attrs = Attrs::new().family(Family::Name("Lilex")).metadata(7);
+        for text in ["plain ascii -> text", "e\u{301} \u{5d0}\u{5d1} \u{4f60}"] {
+            let mut in_spans = AttrsList::new(&Attrs::new());
+            in_spans.add_span(0..text.len(), &attrs);
+            let mut as_defaults = AttrsList::new(&Attrs::new());
+            super::add_span(&mut as_defaults, 0..text.len(), &attrs, text.len());
+            assert!(as_defaults.spans_iter().next().is_none());
+            let shape = |font_system: &mut FontSystem, list: &AttrsList| {
+                ShapeLine::new(font_system, text, list, Shaping::Advanced, TAB_WIDTH)
+            };
+            let expected = shape(&mut font_system, &in_spans);
+            let actual = shape(&mut font_system, &as_defaults);
+            assert_eq!(
+                layout(&actual, &mut buffer),
+                layout(&expected, &mut buffer),
                 "{text:?}"
             );
         }

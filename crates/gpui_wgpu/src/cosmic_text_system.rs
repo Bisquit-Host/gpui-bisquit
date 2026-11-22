@@ -779,7 +779,12 @@ impl CosmicTextSystemState {
                     None => &primary_attrs,
                     Some(ix) => &fallback_attrs[ix],
                 };
-                attrs_list.add_span(span.start..span.end, attrs);
+                crate::fast::shaping::add_span(
+                    &mut attrs_list,
+                    span.start..span.end,
+                    attrs,
+                    text.len(),
+                );
             }
             offs = run_end;
         }
