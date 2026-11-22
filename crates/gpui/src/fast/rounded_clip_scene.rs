@@ -33,14 +33,26 @@ pub(crate) fn compile(scene: &mut Scene) {
         .filter(|frame| frame.tile_size != 0)
         .cloned()
         .collect();
-    let new_scene = || {
-        let mut scene = Scene::default();
-        scene.layers.frames = layers.clone();
+    let mut spare_groups = mem::take(&mut scene.fast_rounded_clip.spare_groups).into_iter();
+    let mut new_scene = || {
+        let mut scene = spare_groups.next().unwrap_or_default();
+        scene.layers.frames.clone_from(&layers);
         scene
     };
     let holds_backdrop = scopes_holding_backdrops(&operations);
     let mut begins = 0;
-    let mut stack = vec![new_scene()];
+    let root = match scene.fast_rounded_clip.spare.take() {
+        Some(mut root) => {
+            root.layers.frames.clone_from(&layers);
+            *root
+        }
+        None => {
+            let mut root = Scene::default();
+            root.layers.frames.clone_from(&layers);
+            root
+        }
+    };
+    let mut stack = vec![root];
     let mut shapes = Vec::new();
     let mut redundant = Vec::new();
     for operation in &operations {
@@ -116,7 +128,38 @@ pub(crate) fn compile(scene: &mut Scene) {
     compiled.fast_rounded_clip = mem::take(&mut scene.fast_rounded_clip);
     compiled.fast_rounded_clip.compiled = true;
     compiled.sort_scratch = mem::take(&mut scene.sort_scratch);
-    *scene = compiled;
+    // The next frame painted into this scene replays the orderings this one
+    // was painted with, and the next compiled here those of this root.
+    mem::swap(&mut compiled.primitive_bounds, &mut scene.primitive_bounds);
+    let mut painted = mem::replace(scene, compiled);
+    painted.clear();
+    painted.stretch = None;
+    scene.fast_rounded_clip.spare = Some(Box::new(painted));
+}
+
+/// Takes the clip groups' scenes out of a scene compiled before it is
+/// cleared, cleared themselves and in the order their scopes began, so the
+/// next frame compiled into it reuses their memory and replays their
+/// orderings. A group's scene something else still holds is left to it.
+pub(crate) fn reclaim_groups(scene: &mut Scene) {
+    let mut groups = mem::take(&mut scene.fast_rounded_clip.spare_groups);
+    reclaim_from(&mut scene.layers.frames, &mut groups);
+    scene.fast_rounded_clip.spare_groups = groups;
+}
+
+fn reclaim_from(frames: &mut Vec<LayerFrame>, groups: &mut Vec<Scene>) {
+    for mut frame in frames.drain(..) {
+        if frame.tile_size != 0 || frame.key == GEOMETRY_KEY {
+            continue;
+        }
+        let Some(mut group) = frame.content.take_scene() else {
+            continue;
+        };
+        let mut nested = mem::take(&mut group.layers.frames);
+        group.clear();
+        groups.push(group);
+        reclaim_from(&mut nested, groups);
+    }
 }
 
 /// For each rounded clip scope, in the order the scopes begin, whether a

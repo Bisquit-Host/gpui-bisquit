@@ -189,6 +189,15 @@ impl LayerContent {
         }
     }
 
+    /// The content's scene, when it is one part nothing else holds, taken
+    /// out to be painted into again.
+    pub(crate) fn take_scene(&mut self) -> Option<Scene> {
+        let [part] = Rc::get_mut(&mut self.parts)? else {
+            return None;
+        };
+        Rc::get_mut(&mut part.scene).map(std::mem::take)
+    }
+
     /// The scenes of the content's parts, in order.
     #[cfg(test)]
     pub(crate) fn part_scenes(&self) -> impl Iterator<Item = &Rc<Scene>> {

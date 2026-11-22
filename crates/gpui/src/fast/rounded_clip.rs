@@ -144,6 +144,12 @@ pub(crate) struct SceneClips {
     pub(crate) scopes: Vec<Scope>,
     active: Vec<usize>,
     pub(crate) compiled: bool,
+    /// The scene this one was painted into before it was compiled, cleared,
+    /// to compile the next frame painted here into.
+    pub(crate) spare: Option<Box<Scene>>,
+    /// The clip groups' scenes of the last frame compiled here, cleared, in
+    /// the order their scopes began, to compile the next frame's groups into.
+    pub(crate) spare_groups: Vec<Scene>,
 }
 
 impl SceneClips {
@@ -166,6 +172,9 @@ impl SceneClips {
 }
 
 pub(crate) fn clear(scene: &mut Scene) {
+    if scene.fast_rounded_clip.compiled {
+        crate::fast::rounded_clip_scene::reclaim_groups(scene);
+    }
     scene.fast_rounded_clip.scopes.clear();
     scene.fast_rounded_clip.active.clear();
     scene.fast_rounded_clip.compiled = false;
@@ -276,6 +285,77 @@ mod tests {
             content_mask: crate::ContentMask { bounds },
             ..Default::default()
         }
+    }
+
+    fn shape_at(x: f32) -> Shape {
+        let mut shape = shape();
+        shape.bounds.origin = at(x, 0.);
+        shape
+    }
+
+    fn quad_at(x: f32, y: f32) -> Quad {
+        let bounds = Bounds::new(at(x, y), size(ScaledPixels(48.), ScaledPixels(48.)));
+        Quad {
+            bounds,
+            content_mask: crate::ContentMask { bounds },
+            ..Default::default()
+        }
+    }
+
+    /// Quads around and inside two sibling clips, the first with one nested
+    /// in it, moved by `shift`.
+    fn paint_clips(scene: &mut Scene, shift: f32) {
+        scene.insert_primitive(quad_at(shift, 0.));
+        record(scene, ClipOperation::Begin(shape_at(0.)));
+        scene.insert_primitive(quad_at(10. + shift, 10.));
+        record(scene, ClipOperation::Begin(shape_at(20.)));
+        scene.insert_primitive(quad_at(30., 5. + shift));
+        record(scene, ClipOperation::End);
+        record(scene, ClipOperation::End);
+        scene.insert_primitive(quad_at(40. - shift, 20.));
+        record(scene, ClipOperation::Begin(shape_at(100.)));
+        scene.insert_primitive(quad_at(110., shift));
+        record(scene, ClipOperation::End);
+        scene.insert_primitive(quad_at(5., 30.));
+    }
+
+    /// The scene and every clip group's scene in it, as text.
+    fn describe_groups(scene: &Scene) -> Vec<String> {
+        let mut lines = scene.describe();
+        for frame in &scene.layers.frames {
+            lines.push(format!("frame {:?} {:?}", frame.key, frame.background));
+            lines.extend(
+                frame
+                    .content
+                    .scene()
+                    .map(describe_groups)
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        lines
+    }
+
+    #[test]
+    fn compiling_into_last_frames_scenes_gives_what_new_scenes_do() {
+        let mut reused = Scene::default();
+        for frame in 0..6 {
+            let shift = (frame % 3) as f32 * 7.;
+            reused.clear();
+            paint_clips(&mut reused, shift);
+            reused.finish();
+            let mut new = Scene::default();
+            paint_clips(&mut new, shift);
+            new.finish();
+            assert_eq!(
+                describe_groups(&reused),
+                describe_groups(&new),
+                "frame {frame}"
+            );
+        }
+        assert!(reused.fast_rounded_clip.spare.is_some());
+        reused.clear();
+        assert_eq!(reused.fast_rounded_clip.spare_groups.len(), 3);
     }
 
     #[test]
