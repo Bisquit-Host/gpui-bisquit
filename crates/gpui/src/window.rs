@@ -5482,6 +5482,9 @@ impl Window {
         if image_bounds.size.width <= Pixels::ZERO || image_bounds.size.height <= Pixels::ZERO {
             return Ok(());
         }
+        if crate::fast::images::is_hidden(self, visible_bounds) {
+            return Ok(());
+        }
 
         let params = RenderImageParams {
             image_id: data.id,

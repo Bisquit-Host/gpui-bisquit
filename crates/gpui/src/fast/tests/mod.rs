@@ -8,6 +8,7 @@ mod dynamic_textures;
 mod em_metrics;
 mod global_id;
 mod glyphs;
+mod images;
 mod interactive_text;
 mod layers;
 mod layers_lists;
