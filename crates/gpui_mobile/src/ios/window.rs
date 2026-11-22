@@ -1125,8 +1125,6 @@ impl IosWindow {
     /// global text input callback so the active TextInput component can
     /// remove the last character.
     pub fn handle_delete_backward(&self) {
-        log::info!("GPUI iOS: deleteBackward");
-
         // Try the global callback first (backspace = "\x08")
         crate::dispatch_text_input("\x08");
 
@@ -1166,20 +1164,7 @@ impl IosWindow {
 
     /// Handle a key event from an external keyboard
     pub fn handle_key_event(&self, key_code: u32, modifier_flags: u32, is_key_down: bool) {
-        use super::text_input::{
-            key_code_to_key_down, key_code_to_key_up, key_code_to_string,
-            modifier_flags_to_modifiers,
-        };
-
-        let key = key_code_to_string(key_code);
-        let modifiers = modifier_flags_to_modifiers(modifier_flags);
-
-        log::info!(
-            "GPUI iOS: Key event - key: {:?}, modifiers: {:?}, down: {}",
-            key,
-            modifiers,
-            is_key_down
-        );
+        use super::text_input::{key_code_to_key_down, key_code_to_key_up};
 
         // On key-down, dispatch cursor-movement control codes through the
         // global text input callback so TextField-based components receive them.

@@ -424,8 +424,6 @@ pub extern "C" fn gpui_ios_handle_text_input(window_ptr: *mut c_void, text_ptr: 
         return;
     }
 
-    log::info!("GPUI iOS: Handle text input");
-
     let window = unsafe { &*(window_ptr as *const super::window::IosWindow) };
     window.handle_text_input(text_ptr as *mut objc2::runtime::AnyObject);
 }
@@ -447,13 +445,6 @@ pub extern "C" fn gpui_ios_handle_key_event(
     if window_ptr.is_null() {
         return;
     }
-
-    log::info!(
-        "GPUI iOS: Handle key event - code: {}, modifiers: {}, down: {}",
-        key_code,
-        modifiers,
-        is_key_down
-    );
 
     let window = unsafe { &*(window_ptr as *const super::window::IosWindow) };
     window.handle_key_event(key_code, modifiers, is_key_down);
