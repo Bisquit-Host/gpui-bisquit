@@ -76,6 +76,13 @@ impl PlatformKeyboardLayout for IosKeyboardLayout {
 }
 
 impl Platform for IosPlatform {
+    fn platform_info(&self) -> gpui::PlatformInfo {
+        gpui::PlatformInfo {
+            os: gpui::OperatingSystem::Ios,
+            target: gpui::PlatformTarget::Native,
+        }
+    }
+
     fn on_displays_changed(&self, _callback: Box<dyn FnMut()>) {
         // This host supports only the primary screen.
     }
