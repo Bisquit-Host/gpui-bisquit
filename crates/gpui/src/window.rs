@@ -4540,10 +4540,7 @@ impl Window {
                 .iter()
                 .map(|(id, type_id)| (id.clone(), *type_id)),
         );
-        self.next_frame.tab_stops.replay(
-            &self.rendered_frame.tab_stops.insertion_history
-                [range.start.tab_handle_index..range.end.tab_handle_index],
-        );
+        crate::fast::retained::reuse_tab_stops(self, &range.start, &range.end);
 
         self.text_system
             .reuse_layouts(range.start.line_layout_index..range.end.line_layout_index);

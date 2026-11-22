@@ -65,6 +65,16 @@ pub(crate) fn note_restored_input_handler(window: &mut Window, handler: &Platfor
     }
 }
 
+/// Forwarded to by `Window::reuse_paint`: the tab stops last frame painted
+/// from `start` to `end`, moved into this frame. See [`crate::TabStopMap::replay`].
+#[inline(always)]
+pub(crate) fn reuse_tab_stops(window: &mut Window, start: &PaintIndex, end: &PaintIndex) {
+    window.next_frame.tab_stops.replay(
+        &mut window.rendered_frame.tab_stops.insertion_history
+            [start.tab_handle_index..end.tab_handle_index],
+    );
+}
+
 /// The retained subtrees being prepainted right now, for something deferred
 /// from them to be counted as theirs.
 #[inline(always)]

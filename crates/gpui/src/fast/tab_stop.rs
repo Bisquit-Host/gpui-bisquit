@@ -196,11 +196,21 @@ impl TabStopMap {
         })
     }
 
-    pub fn replay(&mut self, nodes: &[TabStopOperation]) {
+    /// Moves `nodes`, a stretch of last frame's history drawn again, into
+    /// this map, leaving an empty group's end in place of each. A focus
+    /// handle taken along rather than cloned spares the focus map's lock
+    /// that its clone, and the drop of last frame's, each take. Last frame's
+    /// history is not read again once this frame draws from it, as its mouse
+    /// listeners moved alongside are not.
+    pub fn replay(&mut self, nodes: &mut [TabStopOperation]) {
         if nodes.is_empty() {
             return;
         }
-        self.insertion_history.extend_from_slice(nodes);
+        self.insertion_history.extend(
+            nodes
+                .iter_mut()
+                .map(|node| std::mem::replace(node, TabStopOperation::GroupEnd)),
+        );
         self.index.get_mut().take();
     }
 
@@ -266,7 +276,7 @@ mod tests {
         // group holding b.
 
         let mut replayed = TabStopMap::default();
-        replayed.replay(&painted.insertion_history);
+        replayed.replay(&mut painted.insertion_history.clone());
         for map in [&painted, &replayed] {
             assert_eq!(map.tab_stop_count(), 3);
             assert_eq!(map.next(None), Some(a.clone()));

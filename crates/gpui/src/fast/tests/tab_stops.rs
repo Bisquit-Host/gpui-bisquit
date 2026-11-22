@@ -13,7 +13,7 @@ use std::{
 
 use parking_lot::RwLock;
 
-use crate::{FocusHandle, FocusMap, TabStopMap, TabStopOperation};
+use crate::{FocusHandle, FocusMap, TabStopMap};
 
 /// Focusable elements in a frame: rows of a form or a list, a few groups deep.
 fn handles(count: usize) -> Vec<FocusHandle> {
@@ -55,8 +55,7 @@ fn tab_stops() {
         let handles = handles(count);
         let mut painted = TabStopMap::default();
         paint(&mut painted, &handles);
-        let history: Vec<TabStopOperation> = painted.insertion_history.clone();
-        let ops = history.len();
+        let ops = painted.insertion_history.len();
 
         // A frame painting every element.
         let mut map = TabStopMap::default();
@@ -68,12 +67,15 @@ fn tab_stops() {
         }
         let insert = start.elapsed();
 
-        // A frame reusing last frame's views, which replays their insertions.
+        // A frame reusing last frame's views, which replays their insertions,
+        // taking them from last frame's map.
+        let mut last = painted;
         let start = Instant::now();
         for _ in 0..FRAMES {
             map.clear();
-            map.replay(&history);
-            black_box(&map);
+            map.replay(&mut last.insertion_history);
+            std::mem::swap(&mut map, &mut last);
+            black_box(&last);
         }
         let replay = start.elapsed();
 
@@ -81,8 +83,9 @@ fn tab_stops() {
         let start = Instant::now();
         for frame in 0..FRAMES {
             map.clear();
-            map.replay(&history);
-            black_box(map.next(Some(&handles[frame % count].id)));
+            map.replay(&mut last.insertion_history);
+            std::mem::swap(&mut map, &mut last);
+            black_box(last.next(Some(&handles[frame % count].id)));
         }
         let replay_and_tab = start.elapsed();
 

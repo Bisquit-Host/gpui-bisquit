@@ -208,7 +208,7 @@ pub(crate) fn carry_paint_records(
         );
     }
     next.tab_stops.replay(
-        &rendered.tab_stops.insertion_history
+        &mut rendered.tab_stops.insertion_history
             [range.start.tab_handle_index..range.end.tab_handle_index],
     );
     crate::fast::a11y::reuse_paint(window, range);
