@@ -18,7 +18,8 @@ pub(crate) struct PassState {
 }
 
 impl PassState {
-    /// Forgets what is bound, for a pass that starts with nothing bound.
+    /// Forgets what is bound, after a draw that bound its own pipeline and
+    /// groups (liquid glass) or for a pass that starts with nothing bound.
     pub(crate) fn forget(&mut self) {
         *self = Self::default();
     }

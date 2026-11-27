@@ -215,6 +215,59 @@ fn glass_follows_its_uniforms_across_frames() {
     }
 }
 
+/// Glass blurs only what was painted before it: an opaque quad painted over
+/// part of the glass, which the renderer's opaque pass would otherwise draw
+/// before every other batch, does not bleed into the rest of the glass.
+#[test]
+fn glass_does_not_read_opaque_quads_painted_after_it() {
+    let Ok(mut renderer) = WgpuHeadlessRenderer::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let size = gpui::size(gpui::DevicePixels(200), gpui::DevicePixels(200));
+    let mut render = |cover: bool| {
+        let mut scene = Scene::default();
+        for (index, color) in [gpui::red(), gpui::blue(), gpui::green()]
+            .into_iter()
+            .enumerate()
+        {
+            let mut stripe = quad(0., 200., color);
+            stripe.bounds.origin.y = (index as f32 * 64.).into();
+            stripe.bounds.size.height = 64.0.into();
+            stripe.content_mask.bounds = stripe.bounds;
+            scene.insert_primitive(stripe);
+        }
+        let mut bar = glass(0, 40., 0);
+        bar.effect.blur_radius = 8.;
+        bar.effect.layer_scale = [1., 1.];
+        bar.effect.saturation = 1.;
+        bar.effect.opacity = 1.;
+        scene.insert_primitive(bar);
+        if cover {
+            let mut cover = quad(60., 40., gpui::yellow());
+            cover.bounds.origin.y = 40.0.into();
+            cover.bounds.size.height = 40.0.into();
+            cover.content_mask.bounds = cover.bounds;
+            scene.insert_primitive(cover);
+        }
+        scene.finish();
+        renderer
+            .render_scene_to_image(&scene, size)
+            .expect("frame rendered")
+    };
+    let bare = render(false);
+    let covered = render(true);
+    for y in 40..80 {
+        for x in 0..58 {
+            assert_eq!(
+                covered.get_pixel(x, y),
+                bare.get_pixel(x, y),
+                "glass pixel ({x}, {y})"
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "Requires a headless wgpu adapter; run with --ignored on a GPU host"]
 fn renderer_reuses_bindings_after_instance_counts_and_target_sizes_change() -> anyhow::Result<()> {
@@ -358,9 +411,9 @@ fn ui_scene(
             corner_radii: gpui::Corners::all(gpui::ScaledPixels(24.)),
             content_mask: everywhere,
             color: gpui::rgba(0x00000020).into(),
-            element_bounds: card,
-            element_corner_radii: gpui::Corners::all(gpui::ScaledPixels(24.)),
-            inset: 0,
+            shape_bounds: card,
+            shape_corner_radii: gpui::Corners::all(gpui::ScaledPixels(24.)),
+            inset: false.into(),
             pad: 0,
         });
         scene.insert_primitive(gpui::Quad {
@@ -396,7 +449,7 @@ fn ui_scene(
             for glyph in 0..30 {
                 scene.insert_primitive(gpui::MonochromeSprite {
                     order: 0,
-                    pad: 0,
+                    animation: Default::default(),
                     bounds: sp(
                         88. + glyph as f32 * 11.,
                         y + 18. + line as f32 * 30.,
@@ -411,7 +464,8 @@ fn ui_scene(
             }
         }
         if paths {
-            let mut path = gpui::Path::new(gpui::point(gpui::px(60.), gpui::px(y + 100.)));
+            let mut path = gpui::PathBuilder::fill();
+            path.move_to(gpui::point(gpui::px(60.), gpui::px(y + 100.)));
             for step in 1..24 {
                 path.line_to(gpui::point(
                     gpui::px(60. + step as f32 * 12.),
@@ -419,11 +473,15 @@ fn ui_scene(
                 ));
             }
             path.line_to(gpui::point(gpui::px(60. + 23. * 12.), gpui::px(y + 100.)));
-            path.content_mask = gpui::ContentMask {
-                bounds: everywhere.bounds.map(|c| gpui::px(c.0)),
-            };
-            path.color = gpui::rgba(0x3366cc80).into();
-            scene.insert_primitive(path.scale(1.));
+            path.close();
+            scene.insert_primitive(gpui::PaintedPath::new(
+                path.build().expect("a closed path"),
+                1.,
+                gpui::ContentMask {
+                    bounds: everywhere.bounds.map(|c| gpui::px(c.0)),
+                },
+                gpui::rgba(0x3366cc80).into(),
+            ));
         }
         y += 136.;
         row += 1;

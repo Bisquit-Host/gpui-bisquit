@@ -13,8 +13,8 @@ and the pinned upstream revisions.
 
 `crates` holds `gpui`, `gpui_wgpu`, `gpui_apple` and
 `gpui_macos` from [gpui-fast](https://github.com/longbridge/gpui-fast) commit
-`c58d957e452ab9836340c12a5f56ed3e9a3bd57f`, which imports Zed's GPUI at
-`78f5d7446c55f6c1aa9b66e8111f6b3f4625ebb0` and adds retained views, retained
+`a03659f375c15c9a041cfa771c9f7327c706a25c`, which imports Zed's GPUI at
+`f126950f9d3b62666f97437ae5d4ccac2272c4db` and adds retained views, retained
 layout and scroll layers. Examples, external tests and benches are omitted;
 their manifest targets and dev dependencies are removed. The nested workspace
 resolves inherited dependencies against gpui-fast's root manifest, replacing
@@ -26,6 +26,66 @@ Retained views and scroll layers can be turned off at runtime with
 `GPUI_VIEW_RETENTION=0` and `GPUI_SCROLL_LAYERS=0`, to tell a stale view
 from a renderer problem. Scroll layers are compiled for macOS, Linux and
 Windows only; Android draws retained views without them.
+
+### Merge of gpui-fast a03659f (2026-11-27)
+
+Merged from `c58d957` with `git merge`: about 50 gpui-fast changes and its
+sync with Zed `f126950`, whose renderers clip primitives in their vertex
+shaders, draw a scene's opaque rectangles first behind a depth buffer, bin
+paths into tiles (`PaintedPath`) instead of rasterizing them into an
+intermediate texture, add native views and sprite animations, and approximate
+shadows after Levien. 30 files conflicted.
+
+- `gpui/src/scene.rs`: upstream's scene, which keeps a layer's primitives
+  pending until its outermost layer ends, with the `Backdrop` primitive (drawn
+  after surfaces, before native views) and the vertical stretch put back. The
+  pieces `fast::scene` keeps of a split quad were stretched when kept, so they
+  are inserted with the stretch off.
+- `gpui/src/stretch.rs`: a path is binned into device-pixel tiles as it is
+  painted, so `Window::paint_path` stretches its curves and mask first
+  (`stretch_path`). A shadow stretches upstream's `shape_bounds`.
+- `fast/rounded_clip_scene.rs`: ours, compiling into the scenes the last frame
+  compiled, with upstream's native view holes. Upstream's `ClipTrees` is
+  dropped: the reused scenes keep their bounds trees. The root still skips
+  copying its primitives into paint operations, outside layers only: a
+  pending layer reads them from there.
+- `fast/layers/policy.rs`: upstream's list layer demotion (14 of 16 frames),
+  which replaces ours (15 of 16); a layer whose rows were only rendered again
+  still counts.
+- `fast/layout.rs`: our skipped sweep and upstream's cap on lingering row
+  nodes together.
+- `fast/path_cache.rs`: upstream's, which already keys a path without
+  formatting its options.
+- `gpui_wgpu/src/wgpu_renderer.rs`: upstream's renderer with our lazy pipelines
+  and disk pipeline cache (now with depth state and `path_tiles`), the Android
+  Vulkan-to-GL fallback, presenter thread, copyable surfaces, present mode
+  check on a replaced surface, 2D instance texture uploads and backdrop setup.
+- `gpui_wgpu/src/fast/frame.rs`: upstream's, with backdrops, the instance data
+  written only where it changed and the rounded clip bind group cache. Glass
+  reads the pixels drawn before it, so a scene with backdrops gets an opaque
+  pass per backdrop group instead of one for all of its quads, and keeps its
+  depth across the pass breaks. The glass pipeline neither tests nor writes
+  depth.
+- `gpui_wgpu/src/cosmic_text_system.rs`: upstream's synthetic italics, also in
+  our `fast::shaping::shaped_runs`.
+- `gpui_apple`, `gpui_macos`: upstream's Metal renderer with our GPU release on
+  occlusion (which also drops the depth texture) and the one-call CoreText
+  lines, which now record upstream's italic ranges.
+- `script/upstream-allowlist` lists both sides.
+
+Dropped, because upstream's renderers do the same work or no longer have
+what they changed:
+
+- wgpu: the simple-quad pipeline (`vs_quad_simple`), fragment shaders reading
+  flat varyings instead of instance records, and the full-window quad turned
+  into the pass's clear color. Upstream culls opaque rectangles into a
+  flat-color depth pass, and its fragment shaders take a precomputed
+  background and a flag for plain rectangles. None of this was measured again
+  on a device.
+- wgpu and Metal: the lazily held path intermediate textures (`path_targets`,
+  `path_textures`) and the GL path vertex base: paths no longer rasterize into
+  an intermediate.
+- Metal: the frame cleared to its window background.
 
 ### Merge of gpui-fast c58d957 (2026-11-22)
 

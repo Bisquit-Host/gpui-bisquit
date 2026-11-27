@@ -12,9 +12,8 @@ use std::{mem, rc::Rc};
 
 use crate::fast::rounded_clip::{ClipOperation, Shape};
 use crate::{
-    AtlasTextureId, AtlasTextureKind, AtlasTile, Backdrop, ContentMask, LayerContent, LayerFrame,
-    LayerKey, MonochromeSprite, PathId, PolychromeSprite, Quad, Rgba, Scene, Shadow,
-    SubpixelSprite, TileId, Underline,
+    AtlasTextureId, AtlasTextureKind, AtlasTile, ContentMask, LayerContent, LayerFrame, LayerKey,
+    PolychromeSprite, Rgba, Scene, TileId,
     scene::{PaintOperation, Primitive},
 };
 
@@ -27,6 +26,10 @@ pub(crate) fn compile(scene: &mut Scene) {
     if scene.fast_rounded_clip.scopes.is_empty() || scene.fast_rounded_clip.compiled {
         return;
     }
+    // The platform reads the original placements for layout, stacking, and
+    // input. Only the renderer traverses holes inside clip groups.
+    scene.native_views.sort_by_key(|view| view.order);
+    scene.keep_first_painted_native_views();
     let operations = mem::take(&mut scene.paint_operations);
     let layers: Vec<LayerFrame> = scene
         .layers
@@ -106,6 +109,17 @@ pub(crate) fn compile(scene: &mut Scene) {
                     },
                 });
             }
+            PaintOperation::Primitive(Primitive::NativeView(view)) => {
+                // AppKit hosts one occurrence of each view. Keep its first paint
+                // across sibling clip groups as well as within any one scene.
+                if scene
+                    .native_views
+                    .iter()
+                    .any(|first| first.id == view.id && first.hitbox_id == view.hitbox_id)
+                {
+                    innermost(&mut root, &mut open).insert_primitive(*view);
+                }
+            }
             PaintOperation::Primitive(primitive) => match open.last_mut() {
                 Some(group) => unshared(group).insert_primitive(primitive.clone()),
                 None => insert_drawn(&mut root, primitive),
@@ -122,6 +136,22 @@ pub(crate) fn compile(scene: &mut Scene) {
     );
     root.paint_operations = operations;
     root.fast_rounded_clip = mem::take(&mut scene.fast_rounded_clip);
+    if scene.native_views.len() != root.native_views.len() {
+        let mut direct = mem::replace(&mut root.native_views, mem::take(&mut scene.native_views));
+        direct.sort_by_key(|view| view.order);
+        let indices = direct
+            .iter()
+            .map(|view| {
+                root.native_views
+                    .iter()
+                    .position(|placement| {
+                        placement.id == view.id && placement.hitbox_id == view.hitbox_id
+                    })
+                    .expect("every directly drawn native view has a placement")
+            })
+            .collect();
+        root.fast_rounded_clip.native_batches = Some(Box::new(NativeBatches { direct, indices }));
+    }
     root.fast_rounded_clip.compiled = true;
     root.sort_scratch = mem::take(&mut scene.sort_scratch);
     // The next frame painted into this scene replays the orderings this one
@@ -148,54 +178,22 @@ fn unshared(group: &mut Rc<Scene>) -> &mut Scene {
 }
 
 /// Inserts `primitive` into the root scene being compiled as
-/// [`Scene::insert_primitive`] does, but only among the primitives it draws:
-/// the root's paint operations are the ones it was painted with, put back
-/// once it is compiled.
+/// [`Scene::insert_primitive`] does, but outside a layer only among the
+/// primitives it draws: the root's paint operations are the ones it was
+/// painted with, put back once it is compiled. A layer's primitives are
+/// inserted as it ends, from the paint operations it holds.
 fn insert_drawn(root: &mut Scene, primitive: &Primitive) {
     debug_assert!(root.stretch.is_none());
-    let clipped_bounds = primitive
-        .bounds()
-        .intersect(&primitive.content_mask().bounds);
+    if !root.fast_top_level() {
+        root.insert_primitive(primitive.clone());
+        return;
+    }
+    let clipped_bounds = primitive.clipped_bounds();
     if clipped_bounds.is_empty() {
         return;
     }
-    let order = root
-        .layer_stack
-        .last()
-        .copied()
-        .unwrap_or_else(|| root.primitive_bounds.insert(clipped_bounds));
-    match primitive {
-        Primitive::Shadow(shadow) => root.shadows.push(Shadow { order, ..*shadow }),
-        Primitive::Quad(quad) => root.quads.push(Quad { order, ..*quad }),
-        Primitive::Path(path) => {
-            let mut path = path.clone();
-            path.order = order;
-            path.id = PathId(root.paths.len());
-            root.paths.push(path);
-        }
-        Primitive::Underline(underline) => root.underlines.push(Underline {
-            order,
-            ..*underline
-        }),
-        Primitive::MonochromeSprite(sprite) => root
-            .monochrome_sprites
-            .push(MonochromeSprite { order, ..*sprite }),
-        Primitive::SubpixelSprite(sprite) => root
-            .subpixel_sprites
-            .push(SubpixelSprite { order, ..*sprite }),
-        Primitive::PolychromeSprite(sprite) => root
-            .polychrome_sprites
-            .push(PolychromeSprite { order, ..*sprite }),
-        Primitive::Surface(surface) => {
-            let mut surface = surface.clone();
-            surface.order = order;
-            root.surfaces.push(surface);
-        }
-        Primitive::Backdrop(backdrop) => root.backdrops.push(Backdrop {
-            order,
-            ..**backdrop
-        }),
-    }
+    let order = root.primitive_bounds.insert(clipped_bounds);
+    root.push_primitive(primitive.clone(), order);
 }
 
 /// Takes the clip groups' scenes out of a scene compiled before it is
@@ -249,6 +247,21 @@ fn scopes_holding_backdrops(operations: &[PaintOperation]) -> Vec<bool> {
         }
     }
     holds
+}
+
+/// A clip's child scene draws its own native view holes. The root retains
+/// all placements in upstream draw order for platform layout and input, and
+/// emits GPU batches for just the views directly painted into that scene.
+pub(crate) struct NativeBatches {
+    direct: Vec<crate::PaintNativeView>,
+    indices: Vec<usize>,
+}
+
+pub(crate) fn native_batches(scene: &Scene) -> (&[crate::PaintNativeView], Option<&[usize]>) {
+    match scene.fast_rounded_clip.native_batches.as_deref() {
+        Some(batches) => (&batches.direct, Some(&batches.indices)),
+        None => (&scene.native_views, None),
+    }
 }
 
 fn geometry(shape: Shape) -> LayerFrame {

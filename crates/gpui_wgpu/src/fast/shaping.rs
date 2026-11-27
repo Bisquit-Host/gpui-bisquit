@@ -107,7 +107,8 @@ pub(crate) fn shaped_runs(
         if loaded_font.font.id() != glyph.font_id {
             match state.font_id_for_cosmic_id(glyph.font_id) {
                 Ok(resolved_id) => {
-                    font_id = resolved_id;
+                    font_id =
+                        crate::fast::synthetic_italic::for_fallback(state, font_id, resolved_id);
                     loaded_font = state.loaded_font(font_id);
                 }
                 Err(error) => {

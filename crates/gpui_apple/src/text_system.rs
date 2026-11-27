@@ -39,7 +39,6 @@ use gpui::{
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use pathfinder_geometry::{
     rect::{RectF, RectI},
-    transform2d::Transform2F,
     vector::Vector2F,
 };
 use smallvec::SmallVec;
@@ -75,6 +74,7 @@ struct AppleTextSystemState {
     font_ids_by_postscript_name: HashMap<String, FontId>,
     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
     postscript_names_by_font_id: HashMap<FontId, String>,
+    italics: crate::fast::synthetic_italic::Italics,
     sized_fonts: crate::fast::text_system::SizedFonts,
     color_bitmap_fonts: crate::fast::color_bitmap_fonts::ColorBitmapFonts,
 }
@@ -90,6 +90,7 @@ impl AppleTextSystem {
             font_ids_by_postscript_name: HashMap::default(),
             font_ids_by_font_key: HashMap::default(),
             postscript_names_by_font_id: HashMap::default(),
+            italics: crate::fast::synthetic_italic::Italics::default(),
             sized_fonts: crate::fast::text_system::SizedFonts::default(),
             color_bitmap_fonts: crate::fast::color_bitmap_fonts::ColorBitmapFonts::default(),
         }))
@@ -175,7 +176,13 @@ impl PlatformTextSystem for AppleTextSystem {
                 },
             )?;
 
-            let font_id = candidates[ix];
+            let base = candidates[ix];
+            let state = &mut *lock;
+            let font_id = state.italics.select(
+                &mut state.fonts,
+                base,
+                crate::fast::synthetic_italic::requested(font.style),
+            );
             lock.font_selections.insert(font.clone(), font_id);
             Ok(font_id)
         }
@@ -435,7 +442,10 @@ impl AppleTextSystemState {
 
     fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
         let font = &self.fonts[params.font_id.0];
-        let scale = Transform2F::from_scale(params.scale_factor);
+        let scale = crate::fast::synthetic_italic::raster_transform(
+            params.scale_factor,
+            self.italics.contains(params.font_id),
+        );
         let bounds: Bounds<DevicePixels> = bounds_from_rect_i(font.raster_bounds(
             params.glyph_id.0,
             params.font_size.into(),
@@ -523,17 +533,19 @@ impl AppleTextSystemState {
                 crate::fast::text_system::smooth_undilated(&cx, font_smoothing_allowed_by_user());
                 cx.set_gray_fill_color(0.0, 1.0);
             }
-            self.fonts[params.font_id.0]
-                .native_font()
-                .clone_with_font_size(f32::from(params.font_size) as CGFloat)
-                .draw_glyphs(
-                    &[params.glyph_id.0 as CGGlyph],
-                    &[CGPoint::new(
-                        (subpixel_shift.x / params.scale_factor) as CGFloat,
-                        (subpixel_shift.y / params.scale_factor) as CGFloat,
-                    )],
-                    cx,
-                );
+            crate::fast::synthetic_italic::sized(
+                &self.fonts[params.font_id.0],
+                f32::from(params.font_size).into(),
+                self.italics.contains(params.font_id),
+            )
+            .draw_glyphs(
+                &[params.glyph_id.0 as CGGlyph],
+                &[CGPoint::new(
+                    (subpixel_shift.x / params.scale_factor) as CGFloat,
+                    (subpixel_shift.y / params.scale_factor) as CGFloat,
+                )],
+                cx,
+            );
 
             if params.is_emoji {
                 // Convert from RGBA with premultiplied alpha to BGRA with straight alpha.
@@ -547,13 +559,15 @@ impl AppleTextSystemState {
     }
 
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
-        let (string, max_ascent, max_descent) = crate::fast::text_system::attributed_line(
-            &mut self.sized_fonts,
-            &self.fonts,
-            text,
-            font_size,
-            font_runs,
-        );
+        let (string, max_ascent, max_descent, italic_ranges) =
+            crate::fast::text_system::attributed_line(
+                &mut self.sized_fonts,
+                &self.fonts,
+                &self.italics,
+                text,
+                font_size,
+                font_runs,
+            );
         // Retrieve the glyphs from the shaped line, converting UTF16 offsets to UTF8 offsets.
         let line = CTLine::new_with_attributed_string(string.as_concrete_TypeRef());
         let glyph_runs = line.glyph_runs();
@@ -567,8 +581,14 @@ impl AppleTextSystemState {
                     .downcast::<CTFont>()
                     .unwrap()
             };
-            let font_id = self.id_for_native_font(font);
-            let fast_is_emoji = self.is_emoji(font_id);
+            let base = self.id_for_native_font(font);
+            let italic = run
+                .string_indices()
+                .first()
+                .is_some_and(|i| italic_ranges.iter().any(|r| r.contains(i)));
+            let fast_is_emoji = self.is_emoji(base);
+            let synthesize = italic && !fast_is_emoji;
+            let font_id = self.italics.select(&mut self.fonts, base, synthesize); // crate::fast::synthetic_italic
 
             let glyphs = match runs.last_mut() {
                 Some(run) if run.font_id == font_id => &mut run.glyphs,

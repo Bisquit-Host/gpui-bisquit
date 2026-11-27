@@ -6,7 +6,8 @@
 //! is reused only under the stretch it was painted with.
 
 use crate::{
-    point, size, Bounds, ContentMask, Pixels, Primitive, ScaledPixels, TransformationMatrix, Window,
+    Bounds, ContentMask, FillRule, Path, Pixels, Primitive, ScaledPixels, TransformationMatrix,
+    Window, point, px, size,
 };
 
 /// `y ↦ y · scale + offset` in scaled pixels, clipped to `clip`.
@@ -75,24 +76,15 @@ impl Stretch {
         match primitive {
             Primitive::Shadow(shadow) => {
                 stretch(&mut shadow.bounds);
-                stretch(&mut shadow.element_bounds);
+                stretch(&mut shadow.shape_bounds);
                 self.mask(&mut shadow.content_mask);
             }
             Primitive::Quad(quad) => {
                 stretch(&mut quad.bounds);
                 self.mask(&mut quad.content_mask);
             }
-            Primitive::Path(path) => {
-                stretch(&mut path.bounds);
-                self.mask(&mut path.content_mask);
-                for vertex in &mut path.vertices {
-                    vertex.xy_position.y = self.y(vertex.xy_position.y);
-                    // `Window::paint_path` leaves vertices' masks empty.
-                    if !vertex.content_mask.bounds.is_empty() {
-                        self.mask(&mut vertex.content_mask);
-                    }
-                }
-            }
+            // Stretched before it was binned into tiles, by `stretch_path`.
+            Primitive::Path(_) => {}
             Primitive::Underline(underline) => {
                 stretch(&mut underline.bounds);
                 self.mask(&mut underline.content_mask);
@@ -126,8 +118,50 @@ impl Stretch {
                 stretch(&mut backdrop.effect.shape);
                 self.mask(&mut backdrop.content_mask);
             }
+            Primitive::NativeView(native_view) => {
+                stretch(&mut native_view.bounds);
+                self.mask(&mut native_view.content_mask);
+            }
         }
     }
+}
+
+/// `path` and its `content_mask` under the stretch `window` paints in, for
+/// `Window::paint_path`: a path is binned into device-pixel tiles as it is
+/// painted, so it is stretched first, in logical pixels.
+pub(crate) fn stretch_path(
+    window: &Window,
+    path: Path,
+    content_mask: ContentMask<Pixels>,
+) -> (Path, ContentMask<Pixels>) {
+    let Some(stretch) = window.next_frame.scene.stretch else {
+        return (path, content_mask);
+    };
+    let factor = window.scale_factor();
+    let offset = stretch.offset / factor;
+    // A vertical scale and offset keeps each curve monotone and downward.
+    let curves = crate::PathBuilder::fast_curves(&path)
+        .iter()
+        .map(|curve| {
+            let mut curve = *curve;
+            curve.p0.y = curve.p0.y * stretch.scale + offset;
+            curve.p1.y = curve.p1.y * stretch.scale + offset;
+            curve.a.y *= stretch.scale;
+            curve.b.y *= stretch.scale;
+            curve
+        })
+        .collect();
+    let fill_rule = if path.even_odd() {
+        FillRule::EvenOdd
+    } else {
+        FillRule::NonZero
+    };
+    let mut mask = content_mask.scale(factor);
+    stretch.mask(&mut mask);
+    let content_mask = ContentMask {
+        bounds: mask.bounds.map(|length| px(length.0 / factor)),
+    };
+    (Path::from_curves(curves, fill_rule), content_mask)
 }
 
 impl Window {

@@ -250,7 +250,7 @@ fn batch_rects(scene: &Scene, batch: &PrimitiveBatch, out: &mut Vec<Rect>) {
         PrimitiveBatch::Paths(range) => out.extend(
             scene.paths[range.clone()]
                 .iter()
-                .map(|p| clipped(p.bounds, p.content_mask.bounds)),
+                .map(|p| clipped(p.painted_bounds(), p.content_mask().bounds)),
         ),
         PrimitiveBatch::MonochromeSprites { range, .. } => {
             out.extend(scene.monochrome_sprites[range.clone()].iter().map(|s| {
@@ -275,7 +275,9 @@ fn batch_rects(scene: &Scene, batch: &PrimitiveBatch, out: &mut Vec<Rect>) {
                 .iter()
                 .map(|s| clipped(s.bounds, s.content_mask.bounds)),
         ),
-        PrimitiveBatch::Surfaces(_) | PrimitiveBatch::Backdrops(_) => {}
+        PrimitiveBatch::Surfaces(_)
+        | PrimitiveBatch::Backdrops(_)
+        | PrimitiveBatch::NativeViews(_) => {}
     }
 }
 
@@ -429,7 +431,9 @@ impl BackdropRenderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry: &str, blend: Option<wgpu::BlendState>| {
+        // Glass is drawn inside the frame's pass, whose depth it neither tests
+        // nor writes; the other passes have no depth attachment.
+        let pipeline = |entry: &str, blend: Option<wgpu::BlendState>, depth: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
@@ -453,19 +457,26 @@ impl BackdropRenderer {
                     topology: wgpu::PrimitiveTopology::TriangleStrip,
                     ..Default::default()
                 },
-                depth_stencil: None,
+                depth_stencil: depth.then(|| wgpu::DepthStencilState {
+                    format: crate::wgpu_renderer::DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache,
             })
         };
-        let blur = pipeline("fs_blur", None);
-        let down = pipeline("fs_down", None);
+        let blur = pipeline("fs_blur", None, false);
+        let down = pipeline("fs_down", None, false);
         let glass = pipeline(
             "fs_glass",
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            true,
         );
-        let blit = pipeline("fs_blit", None);
+        let blit = pipeline("fs_blit", None, false);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("backdrop_sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,

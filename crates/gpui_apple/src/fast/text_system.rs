@@ -20,7 +20,9 @@ use core_text::{
 };
 use font_kit::font::Font as FontKitFont;
 use gpui::{FontId, FontRun, Pixels, px};
-use std::{borrow::Cow, ffi::c_void};
+use std::{borrow::Cow, ffi::c_void, ops::Range};
+
+use super::synthetic_italic::{Italics, record_range};
 
 /// Each font at each size a line has been laid out at. CoreText keeps the
 /// caches it builds for shaping — the advances and glyphs of ASCII among
@@ -32,7 +34,13 @@ pub(crate) struct SizedFonts(HashMap<(FontId, u32), CTFont>);
 impl SizedFonts {
     /// The native font for `font`, whose id is `font_id`, at `font_size`, made
     /// once and kept.
-    pub(crate) fn get(&mut self, font_id: FontId, font: &FontKitFont, font_size: Pixels) -> CTFont {
+    pub(crate) fn get(
+        &mut self,
+        font_id: FontId,
+        font: &FontKitFont,
+        font_size: Pixels,
+        italic: bool,
+    ) -> CTFont {
         // Sizes can animate, and every size a font is drawn at would otherwise
         // be kept for good.
         const MAX_SIZED_FONTS: usize = 1024;
@@ -43,16 +51,15 @@ impl SizedFonts {
         if self.0.len() >= MAX_SIZED_FONTS {
             self.0.clear();
         }
-        let font = font
-            .native_font()
-            .clone_with_font_size(f32::from(font_size).into());
+        let font = super::synthetic_italic::sized(font, f32::from(font_size).into(), italic);
         self.0.insert(key, font.clone());
         font
     }
 }
 
 /// The attributed string CoreText shapes `text` from, set in `font_runs`,
-/// with the line's largest ascent and descent.
+/// with the line's largest ascent and descent and the UTF-16 ranges set in
+/// an italic face or a synthetic italic (`crate::fast::synthetic_italic`).
 ///
 /// A line in one run, most labels and numbers, is made in one call with its
 /// font attribute; building it in a mutable string, as a line of several runs
@@ -61,19 +68,24 @@ impl SizedFonts {
 pub(crate) fn attributed_line(
     sized_fonts: &mut SizedFonts,
     fonts: &[FontKitFont],
+    italics: &Italics,
     text: &str,
     font_size: Pixels,
     font_runs: &[FontRun],
-) -> (CFAttributedString, f32, f32) {
+) -> (CFAttributedString, f32, f32, Vec<Range<isize>>) {
     let mut max_ascent = 0.0f32;
     let mut max_descent = 0.0f32;
+    let mut italic_ranges = Vec::new();
 
     if let [run] = font_runs
         && run.len == text.len()
     {
         let font = &fonts[run.font_id.0];
         extend_line_extents(font, font_size, &mut max_ascent, &mut max_descent);
-        let sized = sized_fonts.get(run.font_id, font, font_size);
+        let italic = italics.contains(run.font_id);
+        let sized = sized_fonts.get(run.font_id, font, font_size, italic);
+        let text = CFString::new(text);
+        record_range(&mut italic_ranges, 0..text.char_len(), font, italic);
         // SAFETY: the arrays hold one CF object each, which the dictionary
         // retains; both results follow the create rule.
         let string = unsafe {
@@ -90,11 +102,11 @@ pub(crate) fn attributed_line(
                 ));
             CFAttributedString::wrap_under_create_rule(CFAttributedStringCreate(
                 kCFAllocatorDefault,
-                CFString::new(text).as_concrete_TypeRef(),
+                text.as_concrete_TypeRef(),
                 attributes.as_concrete_TypeRef(),
             ))
         };
-        return (string, max_ascent, max_descent);
+        return (string, max_ascent, max_descent, italic_ranges);
     }
 
     // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
@@ -115,9 +127,11 @@ pub(crate) fn attributed_line(
         string.replace_str(&CFString::new(text_run), CFRange::init(utf16_start, 0));
         let utf16_end = string.char_len();
 
+        let italic = italics.contains(run.font_id);
+        let font = &fonts[run.font_id.0];
+        record_range(&mut italic_ranges, utf16_start..utf16_end, font, italic);
         let length = utf16_end - utf16_start;
         let cf_range = CFRange::init(utf16_start, length);
-        let font = &fonts[run.font_id.0];
         extend_line_extents(font, font_size, &mut max_ascent, &mut max_descent);
 
         let font_size = if break_ligature {
@@ -131,7 +145,7 @@ pub(crate) fn attributed_line(
             string.set_attribute(
                 cf_range,
                 kCTFontAttributeName,
-                &sized_fonts.get(run.font_id, font, font_size),
+                &sized_fonts.get(run.font_id, font, font_size, italic),
             );
         }
         if length > 0 {
@@ -140,7 +154,7 @@ pub(crate) fn attributed_line(
     }
     // SAFETY: a mutable attributed string is an attributed string; this retains it.
     let string = unsafe { CFAttributedString::wrap_under_get_rule(string.as_concrete_TypeRef()) };
-    (string, max_ascent, max_descent)
+    (string, max_ascent, max_descent, italic_ranges)
 }
 
 /// The id of the loaded font with `font`'s PostScript name, or the name to

@@ -104,7 +104,6 @@ fn draw_other(
         &target.create_view(&Default::default()),
         None,
         size(DevicePixels(side as i32), DevicePixels(side as i32)),
-        false,
         wgpu::Color::BLACK,
     )
     .unwrap();
