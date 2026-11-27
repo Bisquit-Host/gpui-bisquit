@@ -20,7 +20,7 @@ use super::{Bounds, DevicePixels, Pixels, Point, Size};
 use anyhow::Result;
 use gpui::{self, DisplayId, PlatformDisplay};
 use ndk::native_window::NativeWindow;
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use ndk::asset::AssetManager;
 use ndk::configuration::Configuration;
@@ -223,7 +223,7 @@ impl fmt::Debug for AndroidDisplay {
 // ── impl PlatformDisplay ──────────────────────────────────────────────────────
 
 impl PlatformDisplay for AndroidDisplay {
-    fn refresh_interval(&self) -> Option<std::time::Duration> {
+    fn refresh_interval(&self) -> Option<Duration> {
         // The host does not report a refresh rate. Frame pacing is driven by
         // its existing vsync callback, rather than a guessed display rate.
         None

@@ -1,14 +1,25 @@
 # Vendored patches
 
-`gpui-mobile` is an archive of commit `5fd54f4554263ae06753e90472c7f2e2ff5d7495`
+`gpui-mobile` is an archive of commit `5f6afdb570ac2d14f239c8b1e81e483392e9afdd`
 from https://github.com/itsbalamurali/gpui-mobile. Only its source, manifest, README
 and licenses are included. The root dependency still records the git revision;
 Cargo's source patch selects this copy.
 
 GPUI and its wgpu renderer use gpui-fast commit
-`c58d957e452ab9836340c12a5f56ed3e9a3bd57f`, shared with desktop through the
+`a03659f375c15c9a041cfa771c9f7327c706a25c`, shared with desktop through the
 root git-source patch. `gpui-mobile`'s manifest names the same source and revision. The vendored source is in `crates`.
 See [README.md](../../PATCHES.md) for the full renderer patch port inventory.
+
+Update to `5f6afdb` (2026-11-27), three-way merged from `5fd54f4` onto our
+copy: upstream's #74 (an unconsumed Back press reaches the Activity), #75
+(safe area under edge-to-edge), #77 (pinch), #78 (file selector lifecycle),
+#79 (iOS without camera and video player), #81 (main-thread tasks run without
+the platform lock, as ours already did) and #82 (the looper is woken without a
+dispatcher callback; the host loop drains the queue after each wake). Our
+dispatcher keeps queueing runnables unboxed, waking only for the first task of
+a batch, and keeping delayed tasks latest first. Upstream's gpui-pre 0.3.12
+bump and the methods it added are left out: this copy builds against the
+workspace GPUI, which already has them.
 
 Patches:
 

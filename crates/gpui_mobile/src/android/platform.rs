@@ -37,9 +37,9 @@ use futures::channel::oneshot;
 use gpui::{
     Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
     ForegroundExecutor, GestureTuning, KeybindingKeystroke, Keymap, Keystroke, Menu, MenuItem,
-    PathPromptOptions, Platform, PlatformDisplay, PlatformGestures, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, ScrollPhysics, Task, ThermalState,
-    WindowAppearance, WindowParams,
+    OperatingSystem, PathPromptOptions, Platform, PlatformDisplay, PlatformGestures, PlatformInfo,
+    PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem,
+    PlatformWindow, ScrollPhysics, Task, ThermalState, WindowAppearance, WindowParams,
 };
 use gpui_wgpu::CosmicTextSystem;
 use parking_lot::Mutex;
@@ -563,22 +563,29 @@ impl AndroidPlatform {
     /// Deliver URLs from an implicit or explicit intent.
     pub fn deliver_open_urls(&self, urls: Vec<String>) {
         log::debug!("AndroidPlatform: delivering {} URL(s)", urls.len());
-        if let Some(cb) = self.state.lock().open_urls_callback.as_mut() {
+        // Take the callback out of the mutex so it can call back into the platform.
+        let callback = self.state.lock().open_urls_callback.take();
+        if let Some(mut cb) = callback {
             cb(urls);
+            self.state.lock().open_urls_callback.get_or_insert(cb);
         }
     }
 
     /// Notify the platform that the keyboard layout has changed.
     pub fn notify_keyboard_layout_change(&self) {
-        if let Some(cb) = self.state.lock().keyboard_layout_callback.as_mut() {
+        let callback = self.state.lock().keyboard_layout_callback.take();
+        if let Some(mut cb) = callback {
             cb();
+            self.state.lock().keyboard_layout_callback.get_or_insert(cb);
         }
     }
 
     /// Deliver a "reopen" event (app tapped in recents while already running).
     pub fn deliver_reopen(&self) {
-        if let Some(cb) = self.state.lock().reopen_callback.as_mut() {
+        let callback = self.state.lock().reopen_callback.take();
+        if let Some(mut cb) = callback {
             cb();
+            self.state.lock().reopen_callback.get_or_insert(cb);
         }
     }
 
@@ -959,9 +966,10 @@ impl AndroidPlatform {
 
     /// Drain all pending main-thread tasks synchronously.
     ///
-    /// Useful in headless tests where there is no real ALooper. The tasks run
-    /// without the platform lock: they are GPUI code, which calls back into
-    /// the platform (clipboard, displays, executors).
+    /// The main loop calls this each time the looper wakes it; headless tests
+    /// call it directly. The state lock is released before any task runs:
+    /// tasks call back into the platform (clipboard, `open_url`, displays…),
+    /// and `parking_lot::Mutex` is not re-entrant.
     pub fn flush_main_thread_tasks(&self) {
         let dispatcher = Arc::clone(&self.state.lock().dispatcher);
         dispatcher.flush_main_thread_tasks();
@@ -1005,10 +1013,10 @@ impl PlatformGestures for AndroidGestures {
 // file pickers, etc.) are no-ops or return sensible defaults.
 
 impl Platform for AndroidPlatform {
-    fn platform_info(&self) -> gpui::PlatformInfo {
-        gpui::PlatformInfo {
-            os: gpui::OperatingSystem::Android,
-            target: gpui::PlatformTarget::Native,
+    fn platform_info(&self) -> PlatformInfo {
+        PlatformInfo {
+            os: OperatingSystem::Android,
+            target: PlatformTarget::Native,
         }
     }
 
@@ -1370,7 +1378,7 @@ impl SharedPlatform {
 /// so the compiler never accidentally picks the inherent method (which may
 /// have a different return type).
 impl Platform for SharedPlatform {
-    fn platform_info(&self) -> gpui::PlatformInfo {
+    fn platform_info(&self) -> PlatformInfo {
         <AndroidPlatform as Platform>::platform_info(&self.0)
     }
 
@@ -1753,6 +1761,34 @@ mod tests {
     fn flush_main_thread_tasks_no_panic() {
         // There are no tasks queued, so this should be a no-op.
         headless().flush_main_thread_tasks();
+    }
+
+    #[test]
+    fn flush_main_thread_tasks_runs_tasks_that_call_the_platform() {
+        // A queued task that calls back into the platform must not deadlock on
+        // the state lock; run the flush on a thread so a regression times out
+        // instead of hanging the test run.
+        let p = Arc::new(headless());
+        let p2 = p.clone();
+        p.foreground_executor().dispatch_on_main_thread(move || {
+            assert!(p2.primary_window().is_none());
+            assert_eq!(p2.window_count(), 0);
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p3 = p.clone();
+        std::thread::spawn(move || {
+            p3.flush_main_thread_tasks();
+            let _ = tx.send(());
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("flush_main_thread_tasks deadlocked on the platform state lock")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the queued task or the flush panicked")
+            }
+        }
     }
 
     // ── tick ─────────────────────────────────────────────────────────────────
