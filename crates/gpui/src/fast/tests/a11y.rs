@@ -620,6 +620,73 @@ fn a11y_captured_at_formats_in_its_time_zone() {
     );
 }
 
+struct TallRow {
+    state: crate::ListState,
+}
+
+impl Render for TallRow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        crate::list(self.state.clone(), |_, _, _| {
+            div()
+                .id("row")
+                .role(Role::ListItem)
+                .flex()
+                .flex_col()
+                .child(div().id("button").role(Role::Button).h(px(20.)))
+                .child(
+                    // Asks the list to show the row's bottom, below the
+                    // viewport, as `reveal_range` on a text deep in the row
+                    // does: the list scrolls and prepaints the row again.
+                    crate::canvas(
+                        |bounds, window, _| {
+                            window.request_autoscroll(crate::Bounds::from_corners(
+                                crate::point(bounds.left(), bounds.bottom() - px(10.)),
+                                bounds.bottom_right(),
+                            ));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .h(px(480.))
+                    .w_full(),
+                )
+                .into_any()
+        })
+        .w_full()
+        .h(px(100.))
+    }
+}
+
+/// A list prepainting a row again to honor its autoscroll request rolls
+/// back the accessibility nodes of the attempt it discards, as it rolls
+/// back its hitboxes, so the row's nodes are not pushed twice.
+#[crate::test]
+fn an_autoscroll_retry_does_not_push_a_row_s_nodes_twice(cx: &mut TestAppContext) {
+    let state = crate::ListState::new(1, crate::ListAlignment::Top, px(0.));
+    let window = cx.add_window({
+        let state = state.clone();
+        move |_, _| TallRow { state }
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.set_a11y_active_for_tests(true);
+        // The window's first frame scrolled before accessibility was on.
+        state.scroll_to(crate::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let (_, entries) = a11y_snapshot(window);
+        // The window, the list's row and its button, each once.
+        let buttons = entries
+            .iter()
+            .filter(|entry| entry.node.contains("Button"))
+            .count();
+        assert_eq!(buttons, 1, "{entries:#?}");
+    })
+    .unwrap();
+    assert!(state.logical_scroll_top().offset_in_item > px(0.));
+}
+
 /// A header above a scrolled list of buttons, recording which one a click
 /// reached.
 struct ScrolledUnderHeader {
@@ -702,6 +769,40 @@ fn a11y_click_reaches_only_the_visible_part_of_a_scrolled_node(cx: &mut TestAppC
         assert_eq!(*clicked.borrow(), ["row-1"]);
         click(window, cx, "header");
         assert_eq!(*clicked.borrow(), ["row-1", "header"]);
+    })
+    .unwrap();
+}
+
+/// A frame drawn after accessibility turns off without `Window::refresh` (as
+/// happens when an assistive-technology adapter clears its active flag from a
+/// background thread before the deactivation callback runs) must not reuse
+/// records from the active frame whose accessibility ranges cannot be copied.
+#[crate::test]
+fn turning_accessibility_off_builds_every_view(cx: &mut TestAppContext) {
+    let window = cx.add_window(|_, cx| ListView {
+        items: (0..3)
+            .map(|label| {
+                cx.new(|_| Item {
+                    label,
+                    placed: true,
+                })
+            })
+            .collect(),
+        focus: cx.focus_handle(),
+        title: 0,
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.set_a11y_active_for_tests(true);
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+        assert!(window.rendered_frame.retained.reused_any());
+
+        crate::fast::a11y::set_active_flag(&window.a11y, false);
+        window.draw(cx).clear(cx);
+        assert!(!window.rendered_frame.retained.reused_any());
+
+        window.draw(cx).clear(cx);
+        assert!(window.rendered_frame.retained.reused_any());
     })
     .unwrap();
 }

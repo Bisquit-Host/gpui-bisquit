@@ -3,6 +3,8 @@
 
 pub(crate) mod animated_image;
 pub(crate) mod linear_easing;
+#[cfg(feature = "profiler")]
+pub(crate) mod nested_task_timing;
 pub(crate) mod present_sustain;
 pub(crate) mod reentrant_window;
 pub(crate) mod single_frame;

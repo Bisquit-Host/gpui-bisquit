@@ -316,6 +316,7 @@ impl Window {
         if self.refreshing
             || cx.has_active_drag()
             || crate::fast::a11y::stale(&self.a11y)
+            || self.fonts_stale()
             || self.is_inspector_picking(cx)
             || self.retained_state.dirty_subtrees.contains(id)
             || self.next_frame.retained.by_id.contains_key(id)
@@ -438,7 +439,7 @@ impl Window {
                 }
             }
         }
-        if !same_roots {
+        if !same_roots || self.fonts_stale() {
             // The view around them is built after all; the views built so
             // far are taken over by their elements there, not built twice.
             self.layout_engine.as_mut().unwrap().release_kept(&kept);
@@ -510,6 +511,7 @@ impl Window {
         if self.refreshing
             || cx.has_active_drag()
             || crate::fast::a11y::stale(&self.a11y)
+            || self.fonts_stale()
             || self.is_inspector_picking(cx)
             || self.retained_state.dirty_subtrees.contains(id)
             || self.next_frame.retained.by_id.contains_key(id)
@@ -627,10 +629,12 @@ impl Window {
     /// still stands. Checked once layout is computed, when a gap was laid out
     /// differently.
     pub(crate) fn splice_layout_holds(&self, splice: &Splice) -> bool {
-        self.layout_engine
-            .as_ref()
-            .unwrap()
-            .layouts_unchanged(&splice.held)
+        !self.fonts_stale()
+            && self
+                .layout_engine
+                .as_ref()
+                .unwrap()
+                .layouts_unchanged(&splice.held)
     }
 
     /// Builds the view last frame's record `record` stands for again, where
@@ -882,7 +886,7 @@ impl Window {
             gap.prepainted = Some((node, prepaint));
             self.leave_gap(inherited);
 
-            cursor = gap_range.end.clone();
+            cursor = gap_range.end;
             next_record = gap.record + gap_nested + 1;
         }
         let segment = gaps.len();
@@ -1000,6 +1004,7 @@ impl Window {
                 paint_range: deferred_draw.paint_range.clone(),
                 accessed_entities: deferred_draw.accessed_entities.clone(),
                 enclosing_retained: EnclosingRetained::default(),
+                retained_records: deferred_draw.retained_records.clone(),
             });
         }
         removed_states
@@ -1103,7 +1108,7 @@ impl Window {
                 self.element_id_stack.pop();
             }
             self.leave_gap(inherited);
-            cursor = gap_range.end.clone();
+            cursor = gap_range.end;
         }
         segments.push((cursor.clone(), self.paint_index()));
         self.reuse_paint(cursor..paint_range.end);

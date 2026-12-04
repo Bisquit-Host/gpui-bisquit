@@ -17,6 +17,7 @@
 pub(crate) mod a11y;
 pub(crate) mod app_borrow;
 pub(crate) mod arena;
+pub(crate) mod bidi_wrap;
 pub(crate) mod children;
 pub(crate) mod clock;
 pub(crate) mod composition;
@@ -25,6 +26,7 @@ pub(crate) mod dispatch;
 pub(crate) mod dynamic_textures;
 pub(crate) mod em_metrics;
 pub(crate) mod global_id;
+pub(crate) mod glyph_transform;
 pub(crate) mod glyphs;
 pub(crate) mod images;
 pub(crate) mod interactive_text;

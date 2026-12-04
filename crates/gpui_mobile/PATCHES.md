@@ -6,7 +6,7 @@ and licenses are included. The root dependency still records the git revision;
 Cargo's source patch selects this copy.
 
 GPUI and its wgpu renderer use gpui-fast commit
-`a03659f375c15c9a041cfa771c9f7327c706a25c`, shared with desktop through the
+`e96a2876f3d2cc223d886ed7ddc23d02ec1fc1b8`, shared with desktop through the
 root git-source patch. `gpui-mobile`'s manifest names the same source and revision. The vendored source is in `crates`.
 See [README.md](../../PATCHES.md) for the full renderer patch port inventory.
 
@@ -23,7 +23,7 @@ workspace GPUI, which already has them.
 
 Patches:
 
-- `crates/gpui_wgpu/src/wgpu_context.rs`, `uses_webgl_instance_data`: use the existing
+- `crates/gpui_wgpu/src/wgpu_context.rs`, `requires_texture_instance_data`: use the existing
   texture instance transport for native GLES as well as browser WebGL. GLES on
   this emulator rejects the storage-buffer path's 104-byte path vertex record.
 - `crates/gpui_mobile/src/android/jni.rs`: skip platform-view lifecycle JNI calls when
@@ -39,8 +39,8 @@ No global registry files or read-only source clones were modified.
 
 Workspace additions:
 
-- Native GLES requests the adapter's own limits when it lacks compute, through
-  gpui-fast's `fast::native_gl::required_limits`.
+- Native GLES requests WebGL2 limits (no storage buffers or compute) because it
+  uses the texture transport.
   The native GL pipelines already use the texture transport from the spike.
 - The optional native-gles-only feature creates only a GLES instance. Together
   with emulator -gpu host -feature -Vulkan, this prevents the emulator's Vulkan

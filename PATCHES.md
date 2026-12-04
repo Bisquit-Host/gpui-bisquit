@@ -13,8 +13,8 @@ and the pinned upstream revisions.
 
 `crates` holds `gpui`, `gpui_wgpu`, `gpui_apple` and
 `gpui_macos` from [gpui-fast](https://github.com/longbridge/gpui-fast) commit
-`a03659f375c15c9a041cfa771c9f7327c706a25c`, which imports Zed's GPUI at
-`f126950f9d3b62666f97437ae5d4ccac2272c4db` and adds retained views, retained
+`e96a2876f3d2cc223d886ed7ddc23d02ec1fc1b8`, which imports Zed's GPUI at
+`a36d4850f3c087bfef8a3552e2e15d72d97efdf4` and adds retained views, retained
 layout and scroll layers. Examples, external tests and benches are omitted;
 their manifest targets and dev dependencies are removed. The nested workspace
 resolves inherited dependencies against gpui-fast's root manifest, replacing
@@ -26,6 +26,42 @@ Retained views and scroll layers can be turned off at runtime with
 `GPUI_VIEW_RETENTION=0` and `GPUI_SCROLL_LAYERS=0`, to tell a stale view
 from a renderer problem. Scroll layers are compiled for macOS, Linux and
 Windows only; Android draws retained views without them.
+
+### Merge of gpui-fast e96a287 (2026-12-04)
+
+Merged from `a03659f` with `git merge`: 24 gpui-fast changes and its sync with
+Zed `a36d485`, which replaces macOS's `CAMetalDisplayLink` with the view's
+`CADisplayLink`, keeps layout nodes and measured text between frames, and
+bumps resvg to 0.49. gpui-fast adds transformed glyphs, right-to-left
+wrapping, COLRv1 emoji on Linux, `WindowKind::AnchoredPopup` on macOS and a
+vertex-storage probe that skips GL adapters which cannot use storage buffers.
+11 files conflicted.
+
+- `gpui_macos/src/window.rs`: upstream's `CADisplayLink` frames with our
+  delayed GPU release. The view owns the link, so a restored layer no longer
+  needs a new one: becoming visible restores the layer and resumes the link,
+  and the release no longer stops it. `display_link_frame` and
+  `draw_after_input` skip a frame while the GPU resources are released and
+  take the forced redraw after a restore; a link that ticks while released is
+  stopped. `fast::display_link_lifecycle` is gone upstream.
+- `gpui_macos/Cargo.toml`: `objc2-quartz-core` is a direct dependency again,
+  for the placeholder `CALayer` the release installs.
+- `gpui_wgpu/src/wgpu_context.rs`: `uses_webgl_instance_data` is upstream's
+  `requires_texture_instance_data` now, which also chooses the device limits
+  (`fast::native_gl` is gone). Android GL still always uses texture instance
+  data, so it now requests WebGL2 limits, which differ from the downlevel
+  defaults only in storage buffers and compute, neither used on that path.
+- `gpui_wgpu/src/wgpu_renderer.rs`: our lazy pipelines take a vertex and a
+  fragment entry point, since subpixel sprites now share `vs_mono_sprite`,
+  and dual-source blending also works with texture instance data.
+- `gpui/src/fast/layout.rs`: upstream's re-measure of carried text leaves is
+  ported into our free `request_carried_measured_layout`.
+- `gpui/src/fast/glyphs.rs`: `paint_glyph` keeps forwarding to
+  `fast::glyphs`; its cached run rendering is also keyed by whether glyphs are
+  transformed, since a transformed glyph never renders subpixel.
+- `gpui/src/fast/layers/hover_freeze.rs`: upstream's slop tracking with our
+  single thaw task.
+- `script/upstream-allowlist` lists both sides.
 
 ### Merge of gpui-fast a03659f (2026-11-27)
 
