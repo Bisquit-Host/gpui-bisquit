@@ -1720,12 +1720,15 @@ mod tests {
 
         let draw = events
             .iter()
-            .rev()
             .find_map(|event| match event {
-                ForegroundEvent::Draw(timing) => Some(*timing),
+                ForegroundEvent::Draw(timing)
+                    if timing.draw_start <= parent.start && parent.end <= timing.draw_end =>
+                {
+                    Some(*timing)
+                }
                 _ => None,
             })
-            .expect("a draw");
+            .expect("the draw that rendered the views");
         assert!(draw.phases.request_layout >= SLOW_PARENT_RENDER + SLOW_CHILD_RENDER);
         assert!(
             draw.phases.request_layout + draw.phases.prepaint + draw.phases.paint
