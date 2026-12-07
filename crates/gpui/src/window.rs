@@ -1306,6 +1306,7 @@ pub struct Window {
     pub(crate) fast_glyph_bounds: crate::fast::glyphs::GlyphBoundsCache,
     pub(crate) fast_glyph_transformation: crate::fast::glyph_transform::GlyphTransformation,
     pub(crate) fast_layers: crate::fast::layers::WindowLayers,
+    pub(crate) fast_touch_scroll_chain: crate::fast::misc::touch_scroll_chain::TouchScrollChain,
     pub(crate) fast_composition: crate::fast::composition::WindowCompositionHandle,
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
@@ -2522,6 +2523,7 @@ impl Window {
             fast_glyph_bounds: crate::fast::glyphs::GlyphBoundsCache::default(),
             fast_glyph_transformation: crate::fast::glyph_transform::GlyphTransformation::default(),
             fast_layers: crate::fast::layers::WindowLayers::default(),
+            fast_touch_scroll_chain: Default::default(),
             fast_composition: crate::fast::composition::WindowCompositionHandle::default(),
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
@@ -6747,6 +6749,7 @@ impl Window {
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
         crate::fast::dependencies::read_pointer(self);
+        crate::fast::misc::touch_scroll_chain::TouchScrollChain::begin_dispatch(self, event);
         self.mouse_hit_test = crate::fast::pointer::hit_test(self, &self.rendered_frame);
 
         #[cfg(any(feature = "inspector", debug_assertions))]

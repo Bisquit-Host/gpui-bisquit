@@ -34,6 +34,7 @@ mod tab_stops;
 mod text;
 mod text_shaping;
 mod tooltip;
+mod touch_scroll_chain;
 mod tracked_entities;
 mod truncation;
 mod wheel_notifies;

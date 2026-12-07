@@ -167,7 +167,10 @@ Device pass, 2026-11-06 (same phone):
   scroll container clamps the delta to its bounds and stops propagation only
   when its offset moved, so the console log scrolls alone and hands the pan to
   the page at its ends. A list compares with a tolerance: one laid out at its
-  end can sit a rounding error off its maximum. Touch (precise) deltas no longer cross axes; only wheel
+  end can sit a rounding error off its maximum. A touch pan stays with the
+  containers under the finger when it began (`fast/misc/touch_scroll_chain.rs`):
+  its events are hit-tested where it began against the current frame, so a
+  list sliding under that point took a page's fling and stopped it. Touch (precise) deltas no longer cross axes; only wheel
   lines still turn a horizontal-only scroller.
 - `gpui/src/stretch.rs`, `scene.rs`, `fast/rounded_clip.rs`,
   `fast/retained.rs`: `Window::with_vertical_stretch` scales what is painted

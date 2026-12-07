@@ -10,3 +10,4 @@ pub(crate) mod reentrant_window;
 pub(crate) mod single_frame;
 pub(crate) mod system_power;
 pub(crate) mod touch_fling;
+pub(crate) mod touch_scroll_chain;

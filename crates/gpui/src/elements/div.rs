@@ -3514,7 +3514,14 @@ impl Interactivity {
             let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
             let fast_container = crate::fast::layers::invalidate::painted_container(window, self);
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
+                let admitted = crate::fast::misc::touch_scroll_chain::TouchScrollChain::admits(
+                    window,
+                    event,
+                    phase,
+                    Rc::as_ptr(&scroll_offset) as usize,
+                    hitbox.should_handle_scroll(window),
+                );
+                if phase == DispatchPhase::Bubble && admitted {
                     let mut scroll_offset = scroll_offset.borrow_mut();
                     let old_scroll_offset = *scroll_offset;
                     let mut delta = event.delta.pixel_delta(line_height);
