@@ -912,8 +912,9 @@ impl StateInner {
         let previous_scroll_top = self.scroll_top(scroll_top);
         let new_scroll_top = (previous_scroll_top - delta.y).max(px(0.)).min(scroll_max);
         // Whether the list moved, for nested scrolling; the rest still runs so
-        // a scroll at the bounds still ends following the tail.
-        let moved = new_scroll_top != previous_scroll_top;
+        // a scroll at the bounds still ends following the tail. The offset a
+        // list was laid out at can sit a rounding error off its bounds.
+        let moved = (new_scroll_top - previous_scroll_top).abs() > px(0.01);
 
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
             self.set_scroll_anchor(None);
@@ -3481,6 +3482,66 @@ mod test {
             -scroll_offset.y, max_offset.y,
             "scrollbar offset ({}) should equal max offset ({}) when list is pinned to bottom",
             -scroll_offset.y, max_offset.y,
+        );
+    }
+
+    /// A list laid out at its end leaves a scroll past the end to its
+    /// ancestors, though the offset it was laid out at and its maximum differ
+    /// by a rounding error, as they do for a bottom-aligned list of rows with
+    /// fractional heights.
+    #[gpui::test]
+    fn test_scroll_past_end_does_not_move_list_within_rounding(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+
+        const ITEMS: usize = 10;
+        const ITEM_SIZE: f32 = 50.0;
+
+        let state = ListState::new(
+            ITEMS,
+            crate::ListAlignment::Top,
+            px(ITEMS as f32 * ITEM_SIZE),
+        );
+
+        struct TestView(ListState);
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |_, _, _| {
+                    div().h(px(ITEM_SIZE)).w_full().into_any()
+                })
+                .w_full()
+                .h_full()
+            }
+        }
+
+        let view = cx.new(|_| TestView(state.clone()));
+        cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), {
+            let view = view.clone();
+            move |_, _| view.into_any_element()
+        });
+
+        let mut scroll = |offset_in_item: Pixels, delta: Pixels| {
+            cx.update(|window, cx| {
+                state.0.borrow_mut().scroll(
+                    &ListOffset {
+                        item_ix: 8,
+                        offset_in_item,
+                    },
+                    px(100.),
+                    point(px(0.), delta),
+                    view.entity_id(),
+                    window,
+                    cx,
+                )
+            })
+        };
+
+        assert!(
+            !scroll(px(0.0001), px(-30.)),
+            "a list at its end must not consume a scroll past the end"
+        );
+        assert!(
+            scroll(px(0.), px(30.)),
+            "a scroll back from the end moves the list"
         );
     }
 
