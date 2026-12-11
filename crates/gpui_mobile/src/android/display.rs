@@ -223,12 +223,6 @@ impl fmt::Debug for AndroidDisplay {
 // ── impl PlatformDisplay ──────────────────────────────────────────────────────
 
 impl PlatformDisplay for AndroidDisplay {
-    fn refresh_interval(&self) -> Option<Duration> {
-        // The host does not report a refresh rate. Frame pacing is driven by
-        // its existing vsync callback, rather than a guessed display rate.
-        None
-    }
-
     fn id(&self) -> DisplayId {
         // Truncate the u64 id to u32 — on Android the pointer-derived id
         // fits in 32 bits for the lower half, and DisplayId only stores u32.
@@ -251,6 +245,10 @@ impl PlatformDisplay for AndroidDisplay {
             origin: gpui::point(gpui::px(0.0), gpui::px(0.0)),
             size: gpui::size(gpui::px(logical.width.0), gpui::px(logical.height.0)),
         }
+    }
+
+    fn refresh_interval(&self) -> Option<Duration> {
+        Some(super::frame_source::refresh_interval())
     }
 }
 

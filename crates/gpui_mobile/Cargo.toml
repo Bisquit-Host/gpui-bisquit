@@ -95,8 +95,6 @@ font-kit = { git = "https://github.com/zed-industries/font-kit", rev = "94b0f281
 # ── Android ──────────────────────────────────────────────────────────────────
 
 [target.'cfg(target_os = "android")'.dependencies]
-# Matches the AccessKit 0.24 schema used by the pinned Zed revision.
-accesskit_android = { version = "=0.7.5", path = "vendor/accesskit_android" }
 # JNI / NDK bindings
 jni         = "0.22"
 libc        = "0.2"
@@ -108,8 +106,18 @@ ndk         = { version = "0.9", features = ["nativewindow"] }
 ndk-context = "0.1"
 ndk-sys     = "0.6"
 
+# AccessKit's Android adapter: exposes GPUI's accessibility tree to TalkBack,
+# UiAutomator and Appium by injecting an AccessibilityDelegate into the
+# activity's content view. `embedded-dex` carries its one Java class
+# (dev.accesskit.android.Delegate) inside the crate, so no Java source or
+# Gradle change is needed. It uses jni 0.21 (re-exported), not 0.22 above.
+# Pinned to 0.7.5: it needs accesskit ^0.24.1, which fits the accesskit 0.24
+# that gpui-pre depends on (0.9 needs accesskit 0.25, so the two would not
+# share one `TreeUpdate` type).
+accesskit_android = { version = "=0.7.5", path = "vendor/accesskit_android", features = ["embedded-dex"] }
+
 # Activity glue layer
-android-activity = { version = "0.6", features = ["native-activity"] }
+android-activity = { version = "0.6.1", features = ["native-activity"] }
 
 # Logging to logcat
 android_logger = "0.15"

@@ -1701,6 +1701,15 @@ impl PlatformAtlas for FallbackAtlas {
     fn remove(&self, key: &AtlasKey) {
         self.state.lock().tiles.remove(key);
     }
+
+    fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+        self.state.lock().tiles.retain(|key, _| !predicate(key));
+    }
+
+    fn texture_bytes(&self, _texture_id: gpui::AtlasTextureId) -> usize {
+        // The fallback holds tile metadata only.
+        0
+    }
 }
 
 fn step_pinch_delta(last: &Cell<Option<f32>>, phase: gpui::TouchPhase, scale: f32) -> Option<f32> {

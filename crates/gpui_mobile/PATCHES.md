@@ -1,13 +1,19 @@
 # Vendored patches
 
-`gpui-mobile` is an archive of commit `5f6afdb570ac2d14f239c8b1e81e483392e9afdd`
+`gpui-mobile` is based on commit `391d8b5bf9803020cf6eba09c5d0758d21fd17f5`
 from https://github.com/itsbalamurali/gpui-mobile. Only its source, manifest, README
-and licenses are included. The root dependency still records the git revision;
-Cargo's source patch selects this copy.
+and licenses are included.
 
 GPUI and its wgpu renderer use the workspace crates based on gpui-fast
 `b4bed5fc95d58a53cd1fa3e850b0c4b22a020a06`.
 See [README.md](../../PATCHES.md) for the full renderer patch port inventory.
+
+Update to `391d8b5` (2026-12-11), three-way merged from `5f6afdb`. Android
+uses the host's accessibility bridge when the Activity provides
+`gpuiInitAccessibility` and upstream's embedded AccessKit delegate otherwise.
+Both host and native vsync callbacks report timestamps to the display-rate-aware
+pacer. The host can call `android::host::prewarm()` before Activity creation to
+start GPU device and shader initialization.
 
 Update to `5f6afdb` (2026-11-27), three-way merged from `5fd54f4` onto our
 copy: upstream's #74 (an unconsumed Back press reaches the Activity), #75
