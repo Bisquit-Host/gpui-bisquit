@@ -22,7 +22,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
-use collections::{FxHashMap, FxHashSet};
+use gpui_util::collections::{FxHashMap, FxHashSet};
 use gpui::{
     Bounds, ComposedScene, ComposedSceneLayer, CompositionSurfaceId, DevicePixels,
     PlatformCompositionSurface, PlatformCompositionSurfaceContent, PlatformSurfaceAttachment,
@@ -74,7 +74,7 @@ pub(crate) struct MacComposition {
     /// Every GPUI surface but the base one.
     gpui_surfaces: FxHashMap<CompositionSurfaceId, MacGpuiSurface>,
     /// What the window's renderer was created with, for the surfaces'.
-    renderer_context: renderer::Context,
+    pub(crate) renderer_context: renderer::Context,
     /// Native identities, parents and sibling order, independent of geometry.
     view_order: Vec<(CompositionSurfaceId, usize, usize)>,
     native_views: Rc<Vec<usize>>,
@@ -691,6 +691,7 @@ pub(crate) fn start_window_move(state: &Rc<Mutex<MacWindowState>>) {
 
 pub(crate) fn native_event_observed(state: &MacWindowState, event: Id) -> bool {
     state.fast_composition.native_event == event as usize
+        || crate::fast::popup_host::swallows(state, event)
 }
 
 pub(crate) fn complete_event(
@@ -819,13 +820,23 @@ pub(crate) fn draw_composed(window_state: &Rc<Mutex<MacWindowState>>, scene: Com
         FrameSource::View(view_frames) => Some(view_frames.clone()),
         FrameSource::DisplayLink(_) => None,
     };
-    if let Some(view_frames) = view_frames {
+    if let Some(view_frames) = &view_frames {
         view_frames.did_present();
     }
     draw_surfaces(window_state, scene);
+    crate::fast::missed_present::after_draw(&window_state.lock(), view_frames.as_ref());
     // After the overlays' input regions are written: a GPUI overlay opened
     // under a still pointer takes the cursor back from the view below.
     unsafe { follow_native_cursor_now(window_state) };
+}
+
+/// Whether a GPUI surface above the base one got no drawable in its last
+/// present (see `fast::missed_present`).
+pub(crate) fn surfaces_missed_present(composition: &MacComposition) -> bool {
+    composition
+        .gpui_surfaces
+        .values()
+        .any(|surface| surface.renderer.fast_missed_present())
 }
 
 fn draw_surfaces(window_state: &Rc<Mutex<MacWindowState>>, scene: ComposedScene<'_>) {

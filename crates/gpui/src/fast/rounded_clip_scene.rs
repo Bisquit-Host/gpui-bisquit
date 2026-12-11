@@ -52,7 +52,13 @@ pub(crate) fn compile(scene: &mut Scene) {
     let mut open: Vec<Rc<Scene>> = Vec::new();
     let mut shapes = Vec::new();
     let mut redundant = Vec::new();
-    for operation in &operations {
+    // What popups painted goes in their bands again (see
+    // `fast::beyond_window::bands`).
+    let popups = mem::take(&mut scene.fast_popups);
+    for (index, operation) in operations.iter().enumerate() {
+        if !popups.operations.is_empty() {
+            root.fast_popups.forced = Some(popups.operations.band_at(index));
+        }
         match operation {
             PaintOperation::FastRoundedClip(ClipOperation::Begin(shape)) => {
                 // Glass reads the pixels drawn before it in the frame, which a
@@ -135,6 +141,7 @@ pub(crate) fn compile(scene: &mut Scene) {
         "balanced rounded clips"
     );
     root.paint_operations = operations;
+    root.fast_popups = popups;
     root.fast_rounded_clip = mem::take(&mut scene.fast_rounded_clip);
     if scene.native_views.len() != root.native_views.len() {
         let mut direct = mem::replace(&mut root.native_views, mem::take(&mut scene.native_views));
@@ -192,7 +199,7 @@ fn insert_drawn(root: &mut Scene, primitive: &Primitive) {
     if clipped_bounds.is_empty() {
         return;
     }
-    let order = root.primitive_bounds.insert(clipped_bounds);
+    let order = crate::fast::beyond_window::bands::order(root, clipped_bounds, 0);
     root.push_primitive(primitive.clone(), order);
 }
 

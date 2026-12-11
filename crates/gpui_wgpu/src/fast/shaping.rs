@@ -120,12 +120,7 @@ pub(crate) fn shaped_runs(
                 }
             }
         }
-        let is_emoji = loaded_font.is_known_emoji_font;
-
-        // HACK: Prevent crash caused by variation selectors.
-        if glyph.glyph_id == 3 && is_emoji {
-            continue;
-        }
+        let is_emoji = loaded_font.has_color_glyphs;
 
         let shaped_glyph = ShapedGlyph {
             id: GlyphId(glyph.glyph_id as u32),
@@ -150,7 +145,10 @@ pub(crate) fn shaped_runs(
                 .count();
             let mut glyphs = Vec::with_capacity(1 + same_font);
             glyphs.push(shaped_glyph);
-            runs.push(ShapedRun { font_id, glyphs });
+            runs.push(ShapedRun {
+                font_id,
+                glyphs: gpui::ShapedGlyphs::from_vec(glyphs),
+            });
         }
     }
     runs

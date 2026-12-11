@@ -119,6 +119,8 @@ fn harness_renders_a_quad_at_the_right_pixels() {
 const TILE: u32 = 512;
 
 #[cfg(feature = "test-support")]
+// `rounded_clip_texture_tests` also loads the shared fixtures, for its own tests.
+#[allow(clippy::duplicate_mod)]
 #[path = "../../../../gpui/src/fast/rounded_clip_fixtures.rs"]
 mod rounded_clip_tests;
 
@@ -902,8 +904,7 @@ impl Harness {
             &bind_group_layouts,
             format,
             wgpu::CompositeAlphaMode::Opaque,
-            dual_source_blending,
-            false,
+            WgpuRendererCore::compile_shaders(&device, dual_source_blending, false),
             None,
         );
         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {

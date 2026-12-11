@@ -13,8 +13,8 @@ and the pinned upstream revisions.
 
 `crates` holds `gpui`, `gpui_wgpu`, `gpui_apple` and
 `gpui_macos` from [gpui-fast](https://github.com/longbridge/gpui-fast) commit
-`e96a2876f3d2cc223d886ed7ddc23d02ec1fc1b8`, which imports Zed's GPUI at
-`a36d4850f3c087bfef8a3552e2e15d72d97efdf4` and adds retained views, retained
+`b4bed5fc95d58a53cd1fa3e850b0c4b22a020a06`, which imports GPUI at
+`f17d76b89100d3d9e15afa234b30ebecb3339345` and adds retained views, retained
 layout and scroll layers. Examples, external tests and benches are omitted;
 their manifest targets and dev dependencies are removed. The nested workspace
 resolves inherited dependencies against gpui-fast's root manifest, replacing

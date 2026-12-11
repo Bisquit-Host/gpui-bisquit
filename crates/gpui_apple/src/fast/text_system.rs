@@ -1,6 +1,5 @@
 //! Native fonts made once per size and kept, so CoreText's shaping caches survive from line to line.
 
-use collections::HashMap;
 use core_foundation::{
     attributed_string::{CFAttributedString, CFMutableAttributedString},
     base::{CFRange, CFType, TCFType},
@@ -20,41 +19,28 @@ use core_text::{
 };
 use font_kit::font::Font as FontKitFont;
 use gpui::{FontId, FontRun, Pixels, px};
+use gpui_util::collections::FxHashMap as HashMap;
 use std::{borrow::Cow, ffi::c_void, ops::Range};
 
 use super::synthetic_italic::{Italics, record_range};
 
-/// Each font at each size a line has been laid out at. CoreText keeps the
-/// caches it builds for shaping — the advances and glyphs of ASCII among
-/// them — on the font object, so a font made afresh for every line built
-/// them again for every line.
-#[derive(Default)]
-pub(crate) struct SizedFonts(HashMap<(FontId, u32), CTFont>);
-
-impl SizedFonts {
-    /// The native font for `font`, whose id is `font_id`, at `font_size`, made
-    /// once and kept.
-    pub(crate) fn get(
-        &mut self,
-        font_id: FontId,
-        font: &FontKitFont,
-        font_size: Pixels,
-        italic: bool,
-    ) -> CTFont {
-        // Sizes can animate, and every size a font is drawn at would otherwise
-        // be kept for good.
-        const MAX_SIZED_FONTS: usize = 1024;
-        let key = (font_id, f32::from(font_size).to_bits());
-        if let Some(font) = self.0.get(&key) {
-            return font.clone();
-        }
-        if self.0.len() >= MAX_SIZED_FONTS {
-            self.0.clear();
-        }
-        let font = super::synthetic_italic::sized(font, f32::from(font_size).into(), italic);
-        self.0.insert(key, font.clone());
-        font
+fn sized_font(
+    cache: &mut HashMap<(FontId, u32), CTFont>,
+    font_id: FontId,
+    font: &FontKitFont,
+    font_size: Pixels,
+    italic: bool,
+) -> CTFont {
+    let key = (font_id, f32::from(font_size).to_bits());
+    if let Some(font) = cache.get(&key) {
+        return font.clone();
     }
+    if cache.len() >= crate::text_system::MAX_SIZED_FONTS {
+        cache.clear();
+    }
+    let font = super::synthetic_italic::sized(font, f32::from(font_size).into(), italic);
+    cache.insert(key, font.clone());
+    font
 }
 
 /// The attributed string CoreText shapes `text` from, set in `font_runs`,
@@ -66,7 +52,8 @@ impl SizedFonts {
 /// is, cost a few thousand instructions more for the string and for CoreText
 /// reading it back.
 pub(crate) fn attributed_line(
-    sized_fonts: &mut SizedFonts,
+    sized_fonts: &mut HashMap<(FontId, u32), CTFont>,
+    paragraph_style: Option<&CFType>,
     fonts: &[FontKitFont],
     italics: &Italics,
     text: &str,
@@ -83,20 +70,26 @@ pub(crate) fn attributed_line(
         let font = &fonts[run.font_id.0];
         extend_line_extents(font, font_size, &mut max_ascent, &mut max_descent);
         let italic = italics.contains(run.font_id);
-        let sized = sized_fonts.get(run.font_id, font, font_size, italic);
+        let sized = sized_font(sized_fonts, run.font_id, font, font_size, italic);
         let text = CFString::new(text);
         record_range(&mut italic_ranges, 0..text.char_len(), font, italic);
         // SAFETY: the arrays hold one CF object each, which the dictionary
         // retains; both results follow the create rule.
         let string = unsafe {
-            let keys = [kCTFontAttributeName.cast::<c_void>()];
-            let values = [sized.as_CFTypeRef()];
+            let keys = [
+                kCTFontAttributeName.cast::<c_void>(),
+                core_text::string_attributes::kCTParagraphStyleAttributeName.cast(),
+            ];
+            let values = [
+                sized.as_CFTypeRef(),
+                paragraph_style.map_or(std::ptr::null(), |style| style.as_CFTypeRef()),
+            ];
             let attributes =
                 CFDictionary::<CFString, CFType>::wrap_under_create_rule(CFDictionaryCreate(
                     kCFAllocatorDefault,
                     keys.as_ptr(),
                     values.as_ptr(),
-                    1,
+                    if paragraph_style.is_some() { 2 } else { 1 },
                     &kCFTypeDictionaryKeyCallBacks,
                     &kCFTypeDictionaryValueCallBacks,
                 ));
@@ -145,11 +138,20 @@ pub(crate) fn attributed_line(
             string.set_attribute(
                 cf_range,
                 kCTFontAttributeName,
-                &sized_fonts.get(run.font_id, font, font_size, italic),
+                &sized_font(sized_fonts, run.font_id, font, font_size, italic),
             );
         }
         if length > 0 {
             break_ligature = !break_ligature;
+        }
+    }
+    if let Some(style) = paragraph_style {
+        unsafe {
+            string.set_attribute(
+                CFRange::init(0, string.char_len()),
+                core_text::string_attributes::kCTParagraphStyleAttributeName,
+                style,
+            );
         }
     }
     // SAFETY: a mutable attributed string is an attributed string; this retains it.

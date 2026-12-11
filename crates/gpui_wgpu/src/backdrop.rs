@@ -5,10 +5,10 @@
 //! inline when the main pass resumes. Without a copyable surface the frame
 //! renders offscreen and is blitted.
 
-use collections::FxHashMap;
 use gpui::{
     Backdrop, BackdropKind, Bounds, DevicePixels, PrimitiveBatch, ScaledPixels, Scene, Size,
 };
+use gpui_util::collections::FxHashMap;
 
 /// Per-draw uniform slot; a multiple of the 256-byte dynamic offset alignment.
 const UNIFORM_STRIDE: u64 = 512;

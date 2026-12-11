@@ -5,9 +5,8 @@ from https://github.com/itsbalamurali/gpui-mobile. Only its source, manifest, RE
 and licenses are included. The root dependency still records the git revision;
 Cargo's source patch selects this copy.
 
-GPUI and its wgpu renderer use gpui-fast commit
-`e96a2876f3d2cc223d886ed7ddc23d02ec1fc1b8`, shared with desktop through the
-root git-source patch. `gpui-mobile`'s manifest names the same source and revision. The vendored source is in `crates`.
+GPUI and its wgpu renderer use the workspace crates based on gpui-fast
+`b4bed5fc95d58a53cd1fa3e850b0c4b22a020a06`.
 See [README.md](../../PATCHES.md) for the full renderer patch port inventory.
 
 Update to `5f6afdb` (2026-11-27), three-way merged from `5fd54f4` onto our
