@@ -27,6 +27,12 @@ Retained views and scroll layers can be turned off at runtime with
 from a renderer problem. Scroll layers are compiled for macOS, Linux and
 Windows only; Android draws retained views without them.
 
+### macOS frame pacing
+
+On macOS, Metal layers use two drawables to limit how far rendering can
+queue ahead of the display. This saves one refresh of latency in the stream
+benchmark while retaining asynchronous presentation. iOS keeps three.
+
 ### Merge of gpui-fast e96a287 (2026-12-04)
 
 Merged from `a03659f` with `git merge`: 24 gpui-fast changes and its sync with

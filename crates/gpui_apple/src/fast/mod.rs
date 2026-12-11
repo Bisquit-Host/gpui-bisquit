@@ -28,3 +28,7 @@ mod truncation_tests;
 
 #[cfg(feature = "font-kit")]
 pub(crate) mod synthetic_italic;
+
+/// On macOS a third drawable lets the compositor queue another refresh of
+/// work before applying backpressure. Keep UIKit's existing buffering.
+pub(crate) const MAX_DRAWABLE_COUNT: usize = if cfg!(target_os = "macos") { 2 } else { 3 };
