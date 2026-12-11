@@ -905,15 +905,11 @@ impl WgpuRendererCore {
         )
     }
 
-    pub(crate) fn create_pipelines(
+    pub(crate) fn compile_shaders(
         device: &wgpu::Device,
-        layouts: &WgpuBindGroupLayouts,
-        surface_format: wgpu::TextureFormat,
-        alpha_mode: wgpu::CompositeAlphaMode,
         dual_source_blending: bool,
         uses_texture_instance_data: bool,
-        cache: Option<Arc<crate::pipeline_cache::DiskPipelineCache>>,
-    ) -> WgpuPipelines {
+    ) -> crate::wgpu_context::ShaderModules {
         // Diagnostic guard: verify the device actually has
         // DUAL_SOURCE_BLENDING. We have a crash report (ZED-5G1) where a
         // feature mismatch caused a wgpu-hal abort, but we haven't
@@ -953,6 +949,20 @@ impl WgpuRendererCore {
             })
         });
 
+        crate::wgpu_context::ShaderModules {
+            main: shader_module,
+            subpixel: subpixel_shader_module,
+        }
+    }
+
+    pub(crate) fn create_pipelines(
+        device: &wgpu::Device,
+        layouts: &WgpuBindGroupLayouts,
+        surface_format: wgpu::TextureFormat,
+        alpha_mode: wgpu::CompositeAlphaMode,
+        shaders: crate::wgpu_context::ShaderModules,
+        cache: Option<Arc<crate::pipeline_cache::DiskPipelineCache>>,
+    ) -> WgpuPipelines {
         let premultiplied_alpha = alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
         let blend_mode = if premultiplied_alpha {
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
@@ -968,8 +978,8 @@ impl WgpuRendererCore {
                 path_tiles: layouts.path_tiles.clone(),
                 texture: layouts.texture.clone(),
                 rounded_clip: layouts.fast_rounded_clip.layout.clone(),
-                shader_module,
-                subpixel_shader_module,
+                shader_module: shaders.main,
+                subpixel_shader_module: shaders.subpixel,
                 surface_format,
                 blend_mode,
                 cache,
@@ -1206,8 +1216,7 @@ impl WgpuRendererCore {
             &bind_group_layouts,
             target_format,
             alpha_mode,
-            dual_source_blending,
-            uses_texture_instance_data,
+            context.shader_modules(),
             context.pipeline_cache.clone(),
         );
         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1331,14 +1340,19 @@ impl WgpuRendererCore {
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
     ) {
-        let cache = self.resources.pipelines.factory.cache.clone();
+        // The shaders do not depend on the surface, so the compiled ones carry over.
+        let factory = &self.resources.pipelines.factory;
+        let shaders = crate::wgpu_context::ShaderModules {
+            main: factory.shader_module.clone(),
+            subpixel: factory.subpixel_shader_module.clone(),
+        };
+        let cache = factory.cache.clone();
         self.resources.pipelines = Self::create_pipelines(
             &self.resources.device,
             &self.resources.bind_group_layouts,
             surface_format,
             alpha_mode,
-            self.dual_source_blending,
-            self.uses_texture_instance_data,
+            shaders,
             cache,
         );
     }

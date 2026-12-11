@@ -105,8 +105,21 @@ impl raw_window_handle::HasDisplayHandle for AndroidDisplay {
     }
 }
 
-/// Vulkan instance and device creation take tens of milliseconds on a phone and
-/// need no surface, so they run while Android is still creating the first one.
+/// Starts building the GPU device and compiling the renderer's shaders on a
+/// thread of their own. Both take tens of milliseconds on a phone and need
+/// neither a surface nor an Activity.
+///
+/// [`start`] does this itself. A host that can run native code before its first
+/// Activity exists, in `Application.onCreate` for one, calls this there so the
+/// work overlaps with Android creating the Activity. Later calls do nothing.
+pub fn prewarm() {
+    #[cfg(not(feature = "native-gles-only"))]
+    {
+        static PREWARMED: OnceLock<()> = OnceLock::new();
+        PREWARMED.get_or_init(prewarm_gpu);
+    }
+}
+
 #[cfg(not(feature = "native-gles-only"))]
 fn prewarm_gpu() {
     let spawned = std::thread::Builder::new()
@@ -116,6 +129,8 @@ fn prewarm_gpu() {
             match gpui_wgpu::WgpuContext::new_without_surface(instance) {
                 Ok(context) => {
                     log::info!("gpu-prewarm: device ready");
+                    context.prewarm_shaders();
+                    log::info!("gpu-prewarm: shaders ready");
                     Some(context)
                 }
                 Err(error) => {
@@ -279,8 +294,7 @@ where
 {
     let mut launch: Option<Launch> = Some(Box::new(launch));
     STARTED.get_or_init(move || {
-        #[cfg(not(feature = "native-gles-only"))]
-        prewarm_gpu();
+        prewarm();
         std::thread::Builder::new()
             .name("gpui-main".into())
             .spawn(move || render_thread(launch.take().expect("launch closure")))

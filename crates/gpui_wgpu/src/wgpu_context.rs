@@ -21,6 +21,15 @@ pub struct WgpuContext {
     color_texture_format: wgpu::TextureFormat,
     errors: Arc<DeviceErrorState>,
     pub(crate) pipeline_cache: Option<Arc<crate::pipeline_cache::DiskPipelineCache>>,
+    shader_modules: std::sync::OnceLock<ShaderModules>,
+}
+
+/// The renderer's compiled shaders. They depend on the device alone, so they can
+/// be built before any surface exists.
+#[derive(Clone)]
+pub(crate) struct ShaderModules {
+    pub(crate) main: wgpu::ShaderModule,
+    pub(crate) subpixel: Option<wgpu::ShaderModule>,
 }
 
 /// Errors reported by wgpu's device-wide callbacks.
@@ -352,6 +361,7 @@ impl WgpuContext {
             color_texture_format,
             errors,
             pipeline_cache,
+            shader_modules: std::sync::OnceLock::new(),
             fast_dynamic_textures: crate::fast::dynamic_textures::TextureStore::default(),
         }
     }
@@ -465,6 +475,7 @@ impl WgpuContext {
             color_texture_format,
             errors,
             pipeline_cache: None,
+            shader_modules: std::sync::OnceLock::new(),
             fast_dynamic_textures: crate::fast::dynamic_textures::TextureStore::default(),
         };
         Ok(PreparedWebGraphics { context, surface })
@@ -819,6 +830,25 @@ impl WgpuContext {
 
     pub fn supports_dual_source_blending(&self) -> bool {
         self.dual_source_blending
+    }
+
+    /// Compiles the renderer's shaders now rather than when the first renderer is
+    /// built. Parsing them takes tens of milliseconds on a phone and needs no
+    /// surface, so a host can do it while its first surface is still being created.
+    pub fn prewarm_shaders(&self) {
+        self.shader_modules();
+    }
+
+    pub(crate) fn shader_modules(&self) -> ShaderModules {
+        self.shader_modules
+            .get_or_init(|| {
+                crate::wgpu_renderer::WgpuRendererCore::compile_shaders(
+                    &self.device,
+                    self.dual_source_blending,
+                    self.uses_texture_instance_data(),
+                )
+            })
+            .clone()
     }
 
     pub fn color_texture_format(&self) -> wgpu::TextureFormat {
