@@ -30,6 +30,10 @@ name = "rotated_text"
 required-features = ["fast"]
 
 [[example]]
+name = "scale_probe"
+required-features = ["fast"]
+
+[[example]]
 name = "views_frames"
 required-features = ["fast"]
 

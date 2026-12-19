@@ -943,6 +943,31 @@ mod tests {
     use super::*;
     use gpui::{Entity, SharedString, div, prelude::*};
 
+    #[test]
+    fn virtual_server_rows_paint_the_same_status_updates() {
+        // The first three changes are visible, the fourth is offscreen.
+        let options = Options {
+            warmup: 0,
+            frames: 4,
+            ..Options::default()
+        };
+        let screens = crate::scenarios::media::scenarios();
+        let find = |name| screens.iter().find(|s| s.name() == name).unwrap().as_ref();
+        let original = find("media-icon-rows");
+        let virtualized = find("media-icon-rows-virtual");
+        let mut cx = new_context();
+        let (one, a) = open(&mut cx, original, true, &options);
+        let (two, b) = open(&mut cx, virtualized, true, &options);
+        let report = lockstep(
+            &mut cx,
+            [(one, original, &a), (two, virtualized, &b)],
+            &options,
+            "virtualization",
+            painted_primitives,
+        );
+        assert!(report.passed, "{report:?}");
+    }
+
     /// A frame one window painted more primitives in names one of them.
     #[test]
     fn a_mismatch_in_count_names_a_primitive_only_one_window_painted() {

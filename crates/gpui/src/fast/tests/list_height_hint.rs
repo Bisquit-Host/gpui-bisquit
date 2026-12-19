@@ -76,6 +76,30 @@ fn draw_paged(cx: &mut VisualTestContext, state: &ListState, width: f32) {
 }
 
 #[gpui::test]
+fn shared_placeholders_are_independent_after_measurement_and_splice(cx: &mut TestAppContext) {
+    let focus = cx.update(|cx| cx.focus_handle());
+    let cx = cx.add_empty_window();
+    let state = paged_list(0);
+    state.reset_with_uniform_height(10_001, px(PAGED_HINT));
+    state.scroll_to(list_offset(5_000, 0.));
+    draw_paged(cx, &state, 100.);
+    assert!(state.bounds_for_item(5_000).is_some());
+    let height = f32::from(state.max_offset_for_scrollbar().y);
+    let measured_rows = measured(&state);
+    assert!(measured_rows > 0 && measured_rows < 10);
+    assert_eq!(
+        height,
+        10_001. * PAGED_HINT - measured_rows as f32 * (PAGED_HINT - PAGED_ROW) - PAGED_VIEWPORT
+    );
+    state.splice_focusable(10_000..10_001, [None, Some(focus.clone())]);
+    draw_paged(cx, &state, 120.);
+    assert_eq!(state.item_count(), 10_002);
+    let inner = state.0.borrow();
+    assert_eq!(inner.items.last().unwrap().focus_handle(), Some(focus));
+    assert!(inner.items.first().unwrap().size().is_none());
+}
+
+#[gpui::test]
 fn test_a_height_hint_outlives_the_first_layout(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let state = paged_list(23);

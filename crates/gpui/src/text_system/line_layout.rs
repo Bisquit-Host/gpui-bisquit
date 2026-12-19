@@ -46,12 +46,12 @@ pub struct ShapedRun {
 #[derive(Clone, Debug, Default)]
 pub struct ShapedGlyphs {
     glyphs: Vec<ShapedGlyph>,
-    order: GlyphIndexOrder,
+    pub(crate) order: GlyphIndexOrder,
 }
 
 /// Order of source byte indices when visiting glyphs in paint order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum GlyphIndexOrder {
+pub(crate) enum GlyphIndexOrder {
     /// The sequence is empty or all indices are equal.
     #[default]
     Constant,
@@ -296,7 +296,7 @@ impl LineLayout {
     /// The x position of the character at the given index
     pub fn x_for_index(&self, index: usize) -> Pixels {
         for run in &self.runs {
-            for glyph in &run.glyphs {
+            for glyph in crate::fast::glyphs::index_candidates(&run.glyphs, index) {
                 if glyph.index >= index {
                     return glyph.position.x;
                 }
@@ -308,7 +308,7 @@ impl LineLayout {
     /// The corresponding Font at the given index
     pub fn font_id_for_index(&self, index: usize) -> Option<FontId> {
         for run in &self.runs {
-            for glyph in &run.glyphs {
+            for glyph in crate::fast::glyphs::index_candidates(&run.glyphs, index) {
                 if glyph.index >= index {
                     return Some(run.font_id);
                 }
@@ -653,6 +653,19 @@ impl WrappedLineLayout {
     }
 }
 
+/// Moves the layouts in `unused` that are held outside the cache into `cache`, and drops
+/// the rest. The two never share a key, so only the smaller map's entries are moved.
+fn keep_held_layouts<V>(
+    cache: &mut FxHashMap<Arc<CacheKey>, Arc<V>>,
+    unused: &mut FxHashMap<Arc<CacheKey>, Arc<V>>,
+) {
+    unused.retain(|_, layout| Arc::strong_count(layout) > 1);
+    if unused.len() > cache.len() {
+        std::mem::swap(cache, unused);
+    }
+    cache.extend(unused.drain());
+}
+
 pub(crate) struct LineLayoutCache {
     state: RefCell<LineLayoutCacheState>,
     wrap_scratch: RefCell<WrapScratch>,
@@ -677,11 +690,11 @@ struct LineLayoutCacheState {
 }
 
 #[derive(Default)]
-pub(crate) struct FrameCache {
-    pub(crate) lines: FxHashMap<Arc<CacheKey>, Arc<LineLayout>>,
-    pub(crate) wrapped_lines: FxHashMap<Arc<CacheKey>, Arc<WrappedLineLayout>>,
-    pub(crate) used_lines: Vec<Arc<CacheKey>>,
-    pub(crate) used_wrapped_lines: Vec<Arc<CacheKey>>,
+struct FrameCache {
+    lines: FxHashMap<Arc<CacheKey>, Arc<LineLayout>>,
+    wrapped_lines: FxHashMap<Arc<CacheKey>, Arc<WrappedLineLayout>>,
+    used_lines: Vec<Arc<CacheKey>>,
+    used_wrapped_lines: Vec<Arc<CacheKey>>,
 }
 
 #[derive(Clone, Default)]
@@ -767,7 +780,16 @@ impl LineLayoutCache {
             previous_frame,
             current_frame,
         } = &mut *self.state.borrow_mut();
-        crate::fast::text::carry_over_line_layouts(previous_frame, current_frame);
+        std::mem::swap(previous_frame, current_frame);
+        // Text that kept its measurement isn't shaped again, so the layouts it holds must
+        // stay cached. Wrapped lines go first, since they hold their unwrapped lines.
+        keep_held_layouts(
+            &mut previous_frame.wrapped_lines,
+            &mut current_frame.wrapped_lines,
+        );
+        keep_held_layouts(&mut previous_frame.lines, &mut current_frame.lines);
+        current_frame.used_lines.clear();
+        current_frame.used_wrapped_lines.clear();
     }
 
     pub(super) fn layout_wrapped_line<Text>(
@@ -973,7 +995,7 @@ trait AsCacheKeyRef {
 }
 
 #[derive(Clone, Debug, Eq)]
-pub(crate) struct CacheKey {
+struct CacheKey {
     text: SharedString,
     font_size: Pixels,
     runs: SmallVec<[FontRun; 1]>,

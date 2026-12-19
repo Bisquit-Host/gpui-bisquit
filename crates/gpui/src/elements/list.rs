@@ -296,7 +296,7 @@ pub(crate) struct ListItemSummary {
     pub(crate) count: usize,
     pub(crate) fast_unrendered: crate::fast::list_measure::Unrendered,
     pub(crate) height: Pixels,
-    has_focus_handles: bool,
+    pub(crate) has_focus_handles: bool,
     pub(crate) has_unknown_height: bool,
 }
 
@@ -334,13 +334,7 @@ impl ListState {
     }
 
     fn unmeasured_items(count: usize, size_hint: Option<Size<Pixels>>) -> SumTree<ListItem> {
-        SumTree::from_iter(
-            (0..count).map(|_| ListItem::Unmeasured {
-                size_hint,
-                focus_handle: None,
-            }),
-            (),
-        )
+        crate::fast::list_height_hint::unmeasured_items(count, size_hint)
     }
 
     /// Set the list to measure all items in the list in the first layout phase.
@@ -1749,15 +1743,7 @@ impl Element for List {
             .is_none_or(|width| width != bounds.size.width - padding.along(Axis::Horizontal))
             && !crate::fast::list_measure::defers_width_change(state)
         {
-            let new_items = SumTree::from_iter(
-                state.items.iter().map(|item| ListItem::Unmeasured {
-                    size_hint: crate::fast::list_height_hint::size_hint(state),
-                    focus_handle: item.focus_handle(),
-                }),
-                (),
-            );
-
-            state.items = new_items;
+            state.items = crate::fast::list_height_hint::invalidate_width(state);
             state.measuring_behavior.reset();
         }
 

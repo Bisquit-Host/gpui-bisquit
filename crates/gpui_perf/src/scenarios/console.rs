@@ -694,7 +694,6 @@ impl Render for ConsolePage {
                                         window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
                                     },
                                     move |_, hitbox, window, _| {
-                                        let list_state = list_state.clone();
                                         window.on_mouse_event(
                                             move |event: &gpui::ScrollEvent, phase, window, cx| {
                                                 if phase != gpui::DispatchPhase::Capture

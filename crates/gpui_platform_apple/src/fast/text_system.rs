@@ -23,6 +23,20 @@ use gpui_util::collections::FxHashMap as HashMap;
 use std::{borrow::Cow, ffi::c_void, ops::Range};
 
 use super::synthetic_italic::{Italics, record_range};
+use crate::text_system::StringIndexConverter;
+
+/// CoreText returns decreasing indices through a right-to-left run. Rewind
+/// over the intervening scalars instead of scanning the prefix for each glyph.
+/// The forward seek that follows handles a target inside a surrogate pair.
+pub(crate) fn rewind(cursor: &mut StringIndexConverter<'_>, target: usize) {
+    for ch in cursor.text[..cursor.utf8_ix].chars().rev() {
+        cursor.utf8_ix -= ch.len_utf8();
+        cursor.utf16_ix -= ch.len_utf16();
+        if cursor.utf16_ix <= target {
+            break;
+        }
+    }
+}
 
 fn sized_font(
     cache: &mut HashMap<(FontId, u32), CTFont>,
@@ -229,8 +243,26 @@ pub(crate) fn smooth_undilated(cx: &core_graphics::context::CGContext, allowed: 
 
 #[cfg(test)]
 mod tests {
+    use super::{StringIndexConverter, rewind};
     use crate::AppleTextSystem;
     use gpui::{FontRun, PlatformTextSystem, font, px};
+
+    #[test]
+    fn backward_seeks_match_restarting_from_the_start() {
+        let text = "a😀שלום سلام e\u{301}";
+        let mut cursor = StringIndexConverter::new(text);
+        let end = text.encode_utf16().count();
+        for target in (0..=end).rev().chain([3, 10, 4, 4, 0, end, 2]) {
+            let mut reference = StringIndexConverter::new(text);
+            reference.advance_to_utf16_ix(target);
+            if cursor.utf16_ix > target {
+                rewind(&mut cursor, target);
+            }
+            cursor.advance_to_utf16_ix(target);
+            assert_eq!(cursor.utf8_ix, reference.utf8_ix);
+            assert_eq!(cursor.utf16_ix, reference.utf16_ix);
+        }
+    }
 
     /// Fonts are made once per size and kept, so a line laid out with a kept
     /// font has to come out exactly as it did with a new one: the same glyphs

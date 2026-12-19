@@ -411,6 +411,7 @@ enum ListKind {
 }
 
 struct MailList {
+    width: f32,
     store: Entity<MailStore>,
     kind: ListKind,
     /// Indices into the store's items of the rows shown, in order.
@@ -426,6 +427,7 @@ impl MailList {
         let visible = Rc::new((0..store.read(cx).items.len()).collect::<Vec<_>>());
         let list_state = ListState::new(visible.len(), ListAlignment::Top, px(200.));
         Self {
+            width: 420.,
             store,
             kind,
             visible,
@@ -602,7 +604,7 @@ impl Render for MailList {
         div()
             .flex()
             .flex_col()
-            .w(px(420.))
+            .w(px(self.width))
             .h_full()
             .flex_none()
             .border_r_1()
@@ -999,10 +1001,35 @@ impl Scenario for Filter {
     }
 }
 
+struct Resize;
+
+impl Scenario for Resize {
+    fn name(&self) -> &'static str {
+        "list-variable-resize"
+    }
+
+    fn description(&self) -> &'static str {
+        "Drag the divider of a 100,000-message inbox, rewrapping visible previews each frame."
+    }
+
+    fn build(&self, window: &mut Window, cx: &mut App) -> AnyView {
+        build_screen(100_000, ListKind::Variable, window, cx)
+    }
+
+    fn step(&self, root: &AnyView, frame: usize, _: &mut Window, cx: &mut App) {
+        let list = screen(root).read(cx).list.clone();
+        list.update(cx, |list, cx| {
+            list.width = 380. + 4. * (frame % 60).abs_diff(30) as f32;
+            cx.notify();
+        });
+    }
+}
+
 pub fn scenarios() -> Vec<Box<dyn crate::Scenario>> {
     vec![
         Box::new(UniformScroll),
         Box::new(VariableScroll),
+        Box::new(Resize),
         Box::new(Select),
         Box::new(LiveUpdates),
         Box::new(Filter),

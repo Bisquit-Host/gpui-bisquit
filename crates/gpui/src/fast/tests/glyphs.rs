@@ -18,6 +18,51 @@ use crate::{
 
 const LINE_HEIGHT: Pixels = px(20.);
 
+#[test]
+fn byte_lookups_keep_the_first_matching_glyph_in_paint_order() {
+    use crate::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun};
+
+    for indices in [
+        (0..96).map(|i| i / 2).collect::<Vec<_>>(),
+        (0..96).rev().collect(),
+        vec![17; 96],
+        (0..96).map(|i| (i * 43) % 96).collect(),
+    ] {
+        let run = |font_id, start| ShapedRun {
+            font_id: FontId(font_id),
+            glyphs: indices
+                .iter()
+                .enumerate()
+                .map(|(i, index)| ShapedGlyph {
+                    id: GlyphId(0),
+                    index: start + index,
+                    position: point(px((start + i) as f32), px(0.)),
+                    is_emoji: false,
+                })
+                .collect(),
+        };
+        let layout = LineLayout {
+            runs: vec![run(1, 0), run(2, 96)],
+            width: px(192.),
+            len: 192,
+            ..Default::default()
+        };
+        for index in 0..=layout.len {
+            let expected = layout.runs.iter().find_map(|run| {
+                run.glyphs
+                    .iter()
+                    .find(|g| g.index >= index)
+                    .map(|g| (run.font_id, g.position.x))
+            });
+            assert_eq!(layout.font_id_for_index(index), expected.map(|p| p.0));
+            assert_eq!(
+                layout.x_for_index(index),
+                expected.map_or(layout.width, |p| p.1)
+            );
+        }
+    }
+}
+
 type PaintLine = fn(&ShapedLine, Point<Pixels>, Hsla, &mut Window, &mut App);
 
 /// Three lines painted by `paint`: two alike around one in another size and

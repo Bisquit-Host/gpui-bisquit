@@ -731,8 +731,7 @@ impl AppleTextSystemState {
                 }
                 let glyph_utf16_ix = usize::try_from(glyph_utf16_ix).unwrap();
                 if ix_converter.utf16_ix > glyph_utf16_ix {
-                    // We cannot reuse current index converter, as it can only seek forward. Restart the search.
-                    ix_converter = StringIndexConverter::new(text);
+                    crate::fast::text_system::rewind(&mut ix_converter, glyph_utf16_ix);
                 }
                 ix_converter.advance_to_utf16_ix(glyph_utf16_ix);
                 if is_last_resort || glyph_id == 0 {
@@ -791,16 +790,16 @@ pub(crate) fn utf16_cf_string(text: &str) -> CFString {
 }
 
 #[derive(Debug, Clone)]
-struct StringIndexConverter<'a> {
-    text: &'a str,
+pub(crate) struct StringIndexConverter<'a> {
+    pub(crate) text: &'a str,
     /// Index in UTF-8 bytes
-    utf8_ix: usize,
+    pub(crate) utf8_ix: usize,
     /// Index in UTF-16 code units
-    utf16_ix: usize,
+    pub(crate) utf16_ix: usize,
 }
 
 impl<'a> StringIndexConverter<'a> {
-    fn new(text: &'a str) -> Self {
+    pub(crate) fn new(text: &'a str) -> Self {
         Self {
             text,
             utf8_ix: 0,
@@ -808,7 +807,7 @@ impl<'a> StringIndexConverter<'a> {
         }
     }
 
-    fn advance_to_utf16_ix(&mut self, utf16_target: usize) {
+    pub(crate) fn advance_to_utf16_ix(&mut self, utf16_target: usize) {
         for (ix, c) in self.text[self.utf8_ix..].char_indices() {
             if self.utf16_ix >= utf16_target {
                 self.utf8_ix += ix;

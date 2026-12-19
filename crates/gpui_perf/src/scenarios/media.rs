@@ -5,6 +5,10 @@
 //!
 //! - `media-icon-rows`: 200 rows in a scrolled list, one row's status (its
 //!   icon's path and tint) changing every frame, the list's view drawn again;
+//! - `media-icon-rows-virtual`: the same updates with a uniform list and a
+//!   view per server, notifying only the server whose status changed;
+//! - `media-icon-rows-visible` and `media-icon-rows-visible-virtual`: both
+//!   versions updating only rows visible in the default window;
 //! - `media-animations`: the same rows, still, in a view of their own, beside
 //!   a header with three spinners, a progress bar and a pulsing icon running
 //!   with `with_animation`.
@@ -14,10 +18,17 @@ use std::{f32::consts::TAU, time::Duration};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _, Context, Entity, Hsla,
     IntoElement, ObjectFit, Render, SharedString, Window, div, hsla, img, prelude::*, px, svg,
+    uniform_list,
 };
 
 pub fn scenarios() -> Vec<Box<dyn crate::Scenario>> {
-    vec![Box::new(IconRows), Box::new(Animations)]
+    vec![
+        Box::new(IconRows(Updates::All)),
+        Box::new(VirtualIconRows(Updates::All)),
+        Box::new(IconRows(Updates::Visible)),
+        Box::new(VirtualIconRows(Updates::Visible)),
+        Box::new(Animations),
+    ]
 }
 
 const ROWS: usize = 200;
@@ -105,7 +116,7 @@ fn servers() -> Vec<Server> {
 
 /// A row: an avatar, a name over a line of detail, a status icon tinted by
 /// the status, and a button with an icon.
-fn row(ix: usize, server: &Server) -> AnyElement {
+fn row(ix: usize, server: &Server) -> gpui::Stateful<gpui::Div> {
     div()
         .id(("server", ix))
         .flex()
@@ -154,7 +165,6 @@ fn row(ix: usize, server: &Server) -> AnyElement {
                         .text_color(MUTED),
                 ),
         )
-        .into_any_element()
 }
 
 struct ServerList {
@@ -180,11 +190,29 @@ impl Render for ServerList {
     }
 }
 
-struct IconRows;
+enum Updates {
+    All,
+    Visible,
+}
+
+impl Updates {
+    fn row(&self, frame: usize) -> usize {
+        let count = match self {
+            Self::All => ROWS,
+            Self::Visible => 20,
+        };
+        frame * 7 % count
+    }
+}
+
+struct IconRows(Updates);
 
 impl crate::Scenario for IconRows {
     fn name(&self) -> &'static str {
-        "media-icon-rows"
+        match self.0 {
+            Updates::All => "media-icon-rows",
+            Updates::Visible => "media-icon-rows-visible",
+        }
     }
 
     fn description(&self) -> &'static str {
@@ -198,8 +226,75 @@ impl crate::Scenario for IconRows {
     fn step(&self, root: &AnyView, frame: usize, _: &mut Window, cx: &mut App) {
         let list: Entity<ServerList> = root.clone().downcast().unwrap();
         list.update(cx, |list, cx| {
-            let server = &mut list.servers[frame * 7 % ROWS];
+            let server = &mut list.servers[self.0.row(frame)];
             server.status = (server.status + 1) % STATUS_ICONS.len();
+            cx.notify();
+        });
+    }
+}
+
+struct ServerRow {
+    ix: usize,
+    server: Server,
+}
+
+impl Render for ServerRow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // The flex column in IconRows shrinks each 44px row down to 43px.
+        row(self.ix, &self.server).w_full().h(px(43.))
+    }
+}
+
+struct VirtualServers {
+    rows: std::rc::Rc<[Entity<ServerRow>]>,
+}
+
+impl Render for VirtualServers {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let rows = self.rows.clone();
+        uniform_list("servers", rows.len(), move |range, _, _| {
+            rows[range].to_vec()
+        })
+        .size_full()
+        .bg(gpui::white())
+    }
+}
+
+struct VirtualIconRows(Updates);
+
+impl crate::Scenario for VirtualIconRows {
+    fn name(&self) -> &'static str {
+        match self.0 {
+            Updates::All => "media-icon-rows-virtual",
+            Updates::Visible => "media-icon-rows-visible-virtual",
+        }
+    }
+
+    fn description(&self) -> &'static str {
+        match self.0 {
+            Updates::All => {
+                "The same status changes as media-icon-rows, with a uniform_list and a view per server."
+            }
+            Updates::Visible => {
+                "A uniform_list of 200 servers with a view per row, updating one of the first 20 each frame."
+            }
+        }
+    }
+
+    fn build(&self, _: &mut Window, cx: &mut App) -> AnyView {
+        let rows = servers()
+            .into_iter()
+            .enumerate()
+            .map(|(ix, server)| cx.new(|_| ServerRow { ix, server }))
+            .collect();
+        cx.new(|_| VirtualServers { rows }).into()
+    }
+
+    fn step(&self, root: &AnyView, frame: usize, _: &mut Window, cx: &mut App) {
+        let list = root.clone().downcast::<VirtualServers>().unwrap();
+        let row = list.read(cx).rows[self.0.row(frame)].clone();
+        row.update(cx, |row, cx| {
+            row.server.status = (row.server.status + 1) % STATUS_ICONS.len();
             cx.notify();
         });
     }

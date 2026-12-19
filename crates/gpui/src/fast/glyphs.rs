@@ -4,10 +4,27 @@ use crate::{
     App, AtlasTile, Bounds, ContentMask, DecorationRun, DevicePixels, FontId, GlyphId, Hsla,
     IsZero, MonochromeSprite, Pixels, Point, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
     SUBPIXEL_VARIANTS_Y, ScaledPixels, ShapedLine, Size, SubpixelSprite, TextAlign, Window, black,
-    point, px, size, scene::Primitive, util::round_half_toward_zero,
+    point, px, scene::Primitive, size, util::round_half_toward_zero,
 };
 use anyhow::Result;
 use std::borrow::Cow;
+
+/// Both byte-index lookups want the first glyph in paint order whose
+/// index reaches the target. Skip the prefix only when its order is known.
+pub(crate) fn index_candidates(
+    glyphs: &crate::ShapedGlyphs,
+    index: usize,
+) -> &[crate::ShapedGlyph] {
+    use crate::GlyphIndexOrder;
+    if glyphs.len() < 32 || index == 0 {
+        return glyphs;
+    }
+    match glyphs.order {
+        GlyphIndexOrder::Ascending => &glyphs[glyphs.partition_point(|g| g.index < index)..],
+        GlyphIndexOrder::Descending | GlyphIndexOrder::Constant => &glyphs[..1],
+        GlyphIndexOrder::Unordered => glyphs,
+    }
+}
 
 /// A glyph's whole-pixel origin and subpixel variant: upstream's rounding
 /// for non-negative coordinates, extended so that a whole-pixel shift moves
