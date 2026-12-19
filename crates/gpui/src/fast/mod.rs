@@ -15,6 +15,7 @@
 //! root one by one, in `gpui.rs`.
 
 pub(crate) mod a11y;
+pub(crate) mod animated_image;
 pub(crate) mod app_borrow;
 pub(crate) mod arena;
 pub(crate) mod beyond_window;
@@ -55,7 +56,6 @@ pub(crate) mod splice;
 pub(crate) mod stats;
 pub(crate) mod text;
 pub(crate) mod text_style;
-pub(crate) mod timer;
 pub(crate) mod tracked_entities;
 pub(crate) mod truncation;
 

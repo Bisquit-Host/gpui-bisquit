@@ -9,11 +9,10 @@
 // found in the LICENSE.chromium file.
 
 use accesskit::{
-    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Node as NodeData,
-    NodeId as LocalNodeId, Orientation, Point, Role, ScrollUnit, TextSelection, Tree as TreeData,
-    TreeId, TreeUpdate,
+    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Live, Node, NodeId,
+    Orientation, Point, Role, ScrollUnit, TextSelection, TreeId, TreeInfo, TreeUpdate,
 };
-use accesskit_consumer::{FilterResult, Node, TextPosition, Tree, TreeChangeHandler};
+use accesskit_consumer::{FilterResult, NodeRef, TextPosition, Tree, TreeChangeHandler};
 use jni::{
     JNIEnv,
     objects::JObject,
@@ -37,7 +36,7 @@ fn enqueue_window_content_changed(events: &mut Vec<QueuedEvent>) {
 fn enqueue_focus_event_if_applicable(
     events: &mut Vec<QueuedEvent>,
     node_id_map: &mut NodeIdMap,
-    node: &Node,
+    node: &NodeRef,
 ) {
     if node.is_root() && node.role() == Role::Window {
         return;
@@ -79,21 +78,42 @@ impl AdapterChangeHandler<'_> {
         enqueue_window_content_changed(self.events);
         self.enqueued_window_content_changed = true;
     }
+
+    fn enqueue_live_region_changed(&mut self, node: &NodeRef) {
+        let id = self.node_id_map.get_or_create_java_id(node);
+        self.events.push(QueuedEvent::WindowContentChanged {
+            virtual_view_id: id,
+        });
+    }
 }
 
 impl TreeChangeHandler for AdapterChangeHandler<'_> {
-    fn node_added(&mut self, _node: &Node) {
+    fn node_added(&mut self, node: &NodeRef) {
         self.enqueue_window_content_changed_if_needed();
-        // TODO: live regions?
+        if filter(node) != FilterResult::Include {
+            return;
+        }
+        if node.live() != Live::Off && NodeWrapper(node).content_description().is_some() {
+            self.enqueue_live_region_changed(node);
+        }
     }
 
-    fn node_updated(&mut self, old_node: &Node, new_node: &Node) {
+    fn node_updated(&mut self, old_node: &NodeRef, new_node: &NodeRef) {
         self.enqueue_window_content_changed_if_needed();
         if filter(new_node) != FilterResult::Include {
             return;
         }
         let old_wrapper = NodeWrapper(old_node);
         let new_wrapper = NodeWrapper(new_node);
+        if let Some(new_desc) = new_wrapper.content_description() {
+            if new_node.live() != Live::Off
+                && (Some(&new_desc) != old_wrapper.content_description().as_ref()
+                    || new_node.live() != old_node.live()
+                    || filter(old_node) != FilterResult::Include)
+            {
+                self.enqueue_live_region_changed(new_node);
+            }
+        }
         let old_text = old_wrapper.text();
         let new_text = new_wrapper.text();
         if old_text != new_text {
@@ -148,13 +168,8 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
                 y: scroll_y,
             });
         }
-        if old_node.numeric_value() != new_node.numeric_value() && new_node.data().value().is_none()
-        {
-            if let (Some(current), Some(min), Some(max)) = (
-                new_node.numeric_value(),
-                new_node.min_numeric_value(),
-                new_node.max_numeric_value(),
-            ) {
+        if let Some(range) = new_wrapper.range() {
+            if old_node.numeric_value() != Some(range.current) {
                 let id = self.node_id_map.get_or_create_java_id(new_node);
                 let event_type = if self.accessibility_focus == Some(id) {
                     EVENT_VIEW_SELECTED
@@ -164,28 +179,26 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
                 self.events.push(QueuedEvent::RangeValueChanged {
                     virtual_view_id: id,
                     event_type,
-                    current,
-                    min,
-                    max,
+                    range,
                 });
             }
         }
         // TODO: other events
     }
 
-    fn focus_moved(&mut self, _old_node: Option<&Node>, new_node: Option<&Node>) {
+    fn focus_moved(&mut self, _old_node: Option<&NodeRef>, new_node: Option<&NodeRef>) {
         if let Some(new_node) = new_node {
             enqueue_focus_event_if_applicable(self.events, self.node_id_map, new_node);
         }
     }
 
-    fn node_removed(&mut self, _node: &Node) {
+    fn node_removed(&mut self, _node: &NodeRef) {
         self.enqueue_window_content_changed_if_needed();
         // TODO: other events?
     }
 }
 
-const PLACEHOLDER_ROOT_ID: LocalNodeId = LocalNodeId(0);
+const PLACEHOLDER_ROOT_ID: NodeId = NodeId(0);
 
 #[derive(Debug, Default)]
 enum State {
@@ -206,8 +219,8 @@ impl State {
                     Some(initial_state) => Self::Active(Tree::new(initial_state, true)),
                     None => {
                         let placeholder_update = TreeUpdate {
-                            nodes: vec![(PLACEHOLDER_ROOT_ID, NodeData::new(Role::Window))],
-                            tree: Some(TreeData::new(PLACEHOLDER_ROOT_ID)),
+                            nodes: vec![(PLACEHOLDER_ROOT_ID, Node::new(Role::Window))],
+                            tree: Some(TreeInfo::new(PLACEHOLDER_ROOT_ID)),
                             tree_id: TreeId::ROOT,
                             focus: PLACEHOLDER_ROOT_ID,
                         };
@@ -281,21 +294,19 @@ impl Adapter {
         &mut self,
         update_factory: impl FnOnce() -> TreeUpdate,
     ) -> Option<QueuedEvents> {
+        let mut events = Vec::new();
         match &mut self.state {
-            State::Inactive => None,
+            State::Inactive => return None,
             State::Placeholder(_) => {
                 let tree = Tree::new(update_factory(), true);
-                let mut events = Vec::new();
                 enqueue_window_content_changed(&mut events);
                 let state = tree.state();
                 if let Some(focus) = state.focus() {
                     enqueue_focus_event_if_applicable(&mut events, &mut self.node_id_map, &focus);
                 }
                 self.state = State::Active(tree);
-                Some(QueuedEvents(events))
             }
             State::Active(tree) => {
-                let mut events = Vec::new();
                 update_tree(
                     &mut events,
                     &mut self.node_id_map,
@@ -303,9 +314,9 @@ impl Adapter {
                     tree,
                     update_factory(),
                 );
-                Some(QueuedEvents(events))
             }
         }
+        (!events.is_empty()).then_some(QueuedEvents(events))
     }
 
     /// Create an `AccessibilityNodeInfo` for the AccessKit node
@@ -450,42 +461,52 @@ impl Adapter {
                 target_node,
                 data: None,
             },
-            ACTION_SCROLL_BACKWARD | ACTION_SCROLL_FORWARD => ActionRequest {
-                action: {
-                    let node = tree_state.node_by_id(target).unwrap();
-                    if let Some(orientation) = node.orientation() {
-                        match orientation {
-                            Orientation::Horizontal => {
-                                if action == ACTION_SCROLL_BACKWARD {
-                                    Action::ScrollLeft
-                                } else {
-                                    Action::ScrollRight
-                                }
-                            }
-                            Orientation::Vertical => {
-                                if action == ACTION_SCROLL_BACKWARD {
-                                    Action::ScrollUp
-                                } else {
-                                    Action::ScrollDown
-                                }
-                            }
-                        }
-                    } else if action == ACTION_SCROLL_BACKWARD {
-                        if node.supports_action(Action::ScrollUp, &filter) {
-                            Action::ScrollUp
-                        } else {
-                            Action::ScrollLeft
-                        }
-                    } else if node.supports_action(Action::ScrollDown, &filter) {
-                        Action::ScrollDown
+            ACTION_SCROLL_BACKWARD | ACTION_SCROLL_FORWARD => {
+                let node = tree_state.node_by_id(target).unwrap();
+                let backward = action == ACTION_SCROLL_BACKWARD;
+                let is_range_control =
+                    node.supports_increment(&filter) || node.supports_decrement(&filter);
+                let action = if is_range_control {
+                    if backward {
+                        Action::Decrement
                     } else {
-                        Action::ScrollRight
+                        Action::Increment
                     }
-                },
-                target_tree,
-                target_node,
-                data: Some(ActionData::ScrollUnit(ScrollUnit::Page)),
-            },
+                } else if let Some(orientation) = node.orientation() {
+                    match orientation {
+                        Orientation::Horizontal => {
+                            if backward {
+                                Action::ScrollLeft
+                            } else {
+                                Action::ScrollRight
+                            }
+                        }
+                        Orientation::Vertical => {
+                            if backward {
+                                Action::ScrollUp
+                            } else {
+                                Action::ScrollDown
+                            }
+                        }
+                    }
+                } else if backward {
+                    if node.supports_action(Action::ScrollUp, &filter) {
+                        Action::ScrollUp
+                    } else {
+                        Action::ScrollLeft
+                    }
+                } else if node.supports_action(Action::ScrollDown, &filter) {
+                    Action::ScrollDown
+                } else {
+                    Action::ScrollRight
+                };
+                ActionRequest {
+                    action,
+                    target_tree,
+                    target_node,
+                    data: (!is_range_control).then_some(ActionData::ScrollUnit(ScrollUnit::Page)),
+                }
+            }
             ACTION_ACCESSIBILITY_FOCUS => {
                 self.accessibility_focus = Some(virtual_view_id);
                 events.push(QueuedEvent::InvalidateHost);
@@ -520,6 +541,29 @@ impl Adapter {
         Some(QueuedEvents(events))
     }
 
+    fn set_progress<H: ActionHandler + ?Sized>(
+        &mut self,
+        action_handler: &mut H,
+        virtual_view_id: jint,
+        value: jfloat,
+    ) -> Option<QueuedEvents> {
+        let tree = self.state.get_full_tree()?;
+        let tree_state = tree.state();
+        let target = self.node_id_map.get_accesskit_id(virtual_view_id)?;
+        let (target_node, target_tree) = tree_state.locate_node(target)?;
+        let node = tree_state.node_by_id(target)?;
+        if !node.supports_action(Action::SetValue, &filter) || node.numeric_value().is_none() {
+            return None;
+        }
+        action_handler.do_action(ActionRequest {
+            action: Action::SetValue,
+            target_tree,
+            target_node,
+            data: Some(ActionData::NumericValue(value.into())),
+        });
+        Some(QueuedEvents(Vec::new()))
+    }
+
     fn set_text_selection_common<H: ActionHandler + ?Sized, F, Extra>(
         &mut self,
         action_handler: &mut H,
@@ -528,7 +572,7 @@ impl Adapter {
         selection_factory: F,
     ) -> Option<Extra>
     where
-        for<'a> F: FnOnce(&'a Node<'a>) -> Option<(TextPosition<'a>, TextPosition<'a>, Extra)>,
+        for<'a> F: FnOnce(&'a NodeRef<'a>) -> Option<(TextPosition<'a>, TextPosition<'a>, Extra)>,
     {
         let tree = self.state.get_full_tree()?;
         let tree_state = tree.state();
@@ -536,7 +580,7 @@ impl Adapter {
             tree_state.root()
         } else {
             let id = self.node_id_map.get_accesskit_id(virtual_view_id)?;
-            tree_state.node_by_id(id).unwrap()
+            tree_state.node_by_id(id)?
         };
         let (node_id, tree_id) = tree_state.locate_node(node.id())?;
         let (focus_id, _) = tree_state.locate_node(tree_state.focus_id_in_tree())?;
@@ -790,6 +834,9 @@ impl Adapter {
                 forward,
                 extend_selection,
             ),
+            PlatformActionInner::SetProgress { value } => {
+                self.set_progress(action_handler, virtual_view_id, value)
+            }
         }
     }
 
@@ -884,15 +931,15 @@ mod tests {
         adapter.activate(&mut activation);
         assert_eq!(activation.0, 1);
 
-        let root = LocalNodeId(1);
-        let button = LocalNodeId(2);
-        let mut root_node = NodeData::new(Role::Window);
+        let root = NodeId(1);
+        let button = NodeId(2);
+        let mut root_node = Node::new(Role::Window);
         root_node.set_children([button]);
-        let mut button_node = NodeData::new(Role::Button);
+        let mut button_node = Node::new(Role::Button);
         button_node.set_label("Server");
         let events = adapter.update_if_active(|| TreeUpdate {
             nodes: vec![(root, root_node), (button, button_node)],
-            tree: Some(TreeData::new(root)),
+            tree: Some(TreeInfo::new(root)),
             tree_id: TreeId::ROOT,
             focus: root,
         });

@@ -1,12 +1,19 @@
 # Vendored patches
 
-`gpui-mobile` is based on commit `391d8b5bf9803020cf6eba09c5d0758d21fd17f5`
+`gpui-mobile` is based on commit `fc9bd578b6e8966955b5888e8544bb3822b90701`
 from https://github.com/itsbalamurali/gpui-mobile. Only its source, manifest, README
 and licenses are included.
 
 GPUI and its wgpu renderer use the workspace crates based on gpui-fast
-`b4bed5fc95d58a53cd1fa3e850b0c4b22a020a06`.
-See [README.md](../../PATCHES.md) for the full renderer patch port inventory.
+`e170a4533c0e9e7ca1981a7a8468982ca0aa680b`.
+See [PATCHES.md](../../PATCHES.md) for the full renderer patch port inventory.
+
+Update to `fc9bd57` (2026-12-19), three-way merged from `391d8b5`. The
+mobile crate uses the workspace `gpui` and `gpui_renderer_wgpu` packages.
+Android gains printable key forwarding, system font fallback and JNI error
+reporting. The vendored AccessKit Android adapter moves to 0.9.0 with the
+eager activation and UTF-16 fixes retained. iOS reports the display's maximum
+refresh rate and accepts boolean Core Text traits.
 
 Update to `391d8b5` (2026-12-11), three-way merged from `5f6afdb`. Android
 uses the host's accessibility bridge when the Activity provides

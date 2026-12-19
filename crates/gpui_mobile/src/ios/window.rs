@@ -8,7 +8,7 @@
 //!
 //! The window is backed by a UIWindow containing a UIViewController
 //! whose view hosts a CAMetalLayer. Rendering is performed by
-//! `gpui_wgpu::WgpuRenderer` which drives wgpu over the Metal backend.
+//! `gpui_renderer_wgpu::WgpuRenderer` which drives wgpu over the Metal backend.
 
 use super::events::*;
 use super::IosDisplay;
@@ -22,7 +22,7 @@ use gpui::{
     PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, TileId, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams, WindowVisibility,
 };
-use gpui_wgpu::{wgpu, GpuContext, WgpuContext, WgpuRenderer, WgpuSurfaceConfig};
+use gpui_renderer_wgpu::{wgpu, GpuContext, WgpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
@@ -784,7 +784,7 @@ impl IosWindow {
 
             // Create the wgpu renderer using the Metal backend.
             //
-            // `gpui_wgpu::WgpuContext::instance()` only enables Vulkan+GL,
+            // `gpui_renderer_wgpu::WgpuContext::instance()` only enables Vulkan+GL,
             // so we create our own wgpu instance with Metal enabled, build
             // a surface from the UIView's raw window handle, construct the
             // WgpuContext with that instance, and finally create the renderer.
@@ -996,6 +996,7 @@ impl IosWindow {
                 position,
                 predicted_position: None,
                 force: None,
+                timestamp: None,
             };
             self.fling_guard.borrow_mut().relay(
                 event,
@@ -1646,6 +1647,9 @@ struct FallbackAtlas {
 struct FallbackAtlasState {
     next_id: u32,
     tiles: HashMap<AtlasKey, AtlasTile>,
+    /// Set when a glyph tile is dropped, so GPUI clears its glyph cache
+    /// (mirrors the real wgpu atlas; see `PlatformAtlas::take_glyphs_invalidated`).
+    glyphs_invalidated: bool,
 }
 
 impl FallbackAtlas {
@@ -1654,6 +1658,7 @@ impl FallbackAtlas {
             state: Mutex::new(FallbackAtlasState {
                 next_id: 1,
                 tiles: HashMap::new(),
+                glyphs_invalidated: false,
             }),
         }
     }
@@ -1699,16 +1704,35 @@ impl PlatformAtlas for FallbackAtlas {
     }
 
     fn remove(&self, key: &AtlasKey) {
-        self.state.lock().tiles.remove(key);
+        let mut state = self.state.lock();
+        if state.tiles.remove(key).is_some() && matches!(key, AtlasKey::Glyph(_)) {
+            state.glyphs_invalidated = true;
+        }
     }
 
     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
-        self.state.lock().tiles.retain(|key, _| !predicate(key));
+        let mut state = self.state.lock();
+        let mut removed_glyph = false;
+        state.tiles.retain(|key, _| {
+            if predicate(key) {
+                removed_glyph |= matches!(key, AtlasKey::Glyph(_));
+                false
+            } else {
+                true
+            }
+        });
+        if removed_glyph {
+            state.glyphs_invalidated = true;
+        }
     }
 
-    fn texture_bytes(&self, _texture_id: gpui::AtlasTextureId) -> usize {
-        // The fallback holds tile metadata only.
+    fn texture_bytes(&self, _texture_id: AtlasTextureId) -> usize {
+        // The fallback only records tile metadata and never keeps pixel data.
         0
+    }
+
+    fn take_glyphs_invalidated(&self) -> bool {
+        std::mem::take(&mut self.state.lock().glyphs_invalidated)
     }
 }
 

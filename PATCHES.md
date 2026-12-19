@@ -11,16 +11,19 @@ and the pinned upstream revisions.
 
 ## Shared GPUI source
 
-`crates` holds `gpui`, `gpui_wgpu`, `gpui_apple` and
-`gpui_macos` from [gpui-fast](https://github.com/longbridge/gpui-fast) commit
-`b4bed5fc95d58a53cd1fa3e850b0c4b22a020a06`, which imports GPUI at
-`f17d76b89100d3d9e15afa234b30ebecb3339345` and adds retained views, retained
-layout and scroll layers. Examples, external tests and benches are omitted;
-their manifest targets and dev dependencies are removed. The nested workspace
-resolves inherited dependencies against gpui-fast's root manifest, replacing
-its path crates with git dependencies pinned to the same commit. The root
-workspace patches the gpui-fast source with these four crates. No crate is
-taken from Zed directly; the desktop app owns its Tokio runtime.
+The workspace tracks [gpui-fast](https://github.com/longbridge/gpui-fast) at
+`e170a4533c0e9e7ca1981a7a8468982ca0aa680b`, which imports GPUI at
+`b0c463b31c2548c3387f92b499a9b180a73968be`. The desktop and mobile
+backends use the same workspace GPUI and wgpu 31.0.1.
+
+### Merge of gpui-fast e170a453 (2026-12-19)
+
+Upstream renamed the platform crates to `gpui_platform_*` and renderer
+crates to `gpui_renderer_*`. Earlier notes use the old names.
+The merge keeps Bisquit's two-drawable macOS layer, delayed GPU release,
+Android GPU prewarming, backdrop passes and text shaping caches. The
+scheduler now supplies timers directly and gpui-fast handles animated
+image wakeups and rounded clip uploads.
 
 Retained views and scroll layers can be turned off at runtime with
 `GPUI_VIEW_RETENTION=0` and `GPUI_SCROLL_LAYERS=0`, to tell a stale view
@@ -344,14 +347,14 @@ remain compatible. No edits to GPUI's `scene.rs` or `window.rs` were needed.
 
 ## Android accessibility
 
-`gpui-mobile` uses `accesskit_android` 0.7.5, matching the AccessKit 0.24.1
+`gpui-mobile` uses `accesskit_android` 0.9.0, matching the AccessKit 0.25.2
 schema resolved by the pinned Zed revision. `src/android/accessibility.rs` connects the
 `PlatformWindow::a11y_init` and `a11y_tree_update` hooks to the low-level Android
 adapter. The host supplies `dev.gpui.mobile.GpuiAccessibilityBridge` and the
 `gpuiInitAccessibility(long)` / `gpuiDispatchAccessibility(long)` activity methods.
 
-The adapter's published 0.7.5 archive is retained under
-`gpui-mobile/vendor/accesskit_android`. Its `src/event.rs` text-change calculation
+The adapter's published 0.9.0 archive is retained under
+`crates/gpui_mobile/vendor/accesskit_android`. Its `src/event.rs` text-change calculation
 is patched to handle empty strings without unsigned underflow. The upstream
 expression `(old_u16.len() - 1) as jint` aborts the app through JNI when an empty
 field first receives text in a build with overflow checks. Focused tests cover
@@ -372,7 +375,7 @@ GPUI. The root exposes vertical scrolling because this GPUI snapshot lacks a
 built-in accessibility scroll handler. Android set-text requests map to GPUI
 `SetValue`; editable components must register that action. The invisible IME
 mirror is excluded from accessibility to avoid duplicate text fields.
-The Java bridge supplies the clickable flag omitted by AccessKit 0.7.5 and
+The Java bridge supplies the clickable flag omitted by the original AccessKit adapter and
 clips screen bounds/visibility against the host View's visible rectangle.
 
 Accessibility activates when Android queries the provider and deactivates when

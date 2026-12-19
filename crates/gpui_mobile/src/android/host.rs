@@ -85,7 +85,7 @@ static CURRENT_SURFACE: AtomicPtr<ndk_sys::ANativeWindow> = AtomicPtr::new(std::
 
 /// The GPU context built by [`prewarm_gpu`], joined when the first surface arrives.
 #[cfg(not(feature = "native-gles-only"))]
-static PREWARMED_GPU: Mutex<Option<std::thread::JoinHandle<Option<gpui_wgpu::WgpuContext>>>> =
+static PREWARMED_GPU: Mutex<Option<std::thread::JoinHandle<Option<gpui_renderer_wgpu::WgpuContext>>>> =
     Mutex::new(None);
 
 #[cfg(not(feature = "native-gles-only"))]
@@ -125,8 +125,8 @@ fn prewarm_gpu() {
     let spawned = std::thread::Builder::new()
         .name("gpu-prewarm".into())
         .spawn(|| {
-            let instance = gpui_wgpu::WgpuContext::instance(Some(Box::new(AndroidDisplay)));
-            match gpui_wgpu::WgpuContext::new_without_surface(instance) {
+            let instance = gpui_renderer_wgpu::WgpuContext::instance(Some(Box::new(AndroidDisplay)));
+            match gpui_renderer_wgpu::WgpuContext::new_without_surface(instance) {
                 Ok(context) => {
                     log::info!("gpu-prewarm: device ready");
                     context.prewarm_shaders();

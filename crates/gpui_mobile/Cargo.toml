@@ -13,7 +13,7 @@ readme = "README.md"
 publish = false
 
 [features]
-native-gles-only = ["gpui_wgpu/native-gles-only"]
+native-gles-only = ["gpui_renderer_wgpu/native-gles-only"]
 frame-timing = []
 default = ["url_launcher", "shared_preferences", "path_provider",
            "package_info", "device_info", "connectivity", "network_info", "vibration",
@@ -82,8 +82,8 @@ uuid                = { version = "1", features = ["v4", "v5"] }
 block2              = "0.6"
 
 # wgpu renderer (Metal backend on iOS/Android)
-gpui_wgpu = { workspace = true, features = ["font-kit"] }
-wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007" }
+gpui_renderer_wgpu = { workspace = true, features = ["font-kit"] }
+wgpu = "31.0.1"
 
 # Text / font stack
 pathfinder_geometry = "0.5"
@@ -111,10 +111,8 @@ ndk-sys     = "0.6"
 # activity's content view. `embedded-dex` carries its one Java class
 # (dev.accesskit.android.Delegate) inside the crate, so no Java source or
 # Gradle change is needed. It uses jni 0.21 (re-exported), not 0.22 above.
-# Pinned to 0.7.5: it needs accesskit ^0.24.1, which fits the accesskit 0.24
-# that gpui-pre depends on (0.9 needs accesskit 0.25, so the two would not
-# share one `TreeUpdate` type).
-accesskit_android = { version = "=0.7.5", path = "vendor/accesskit_android", features = ["embedded-dex"] }
+# Match GPUI’s AccessKit 0.25 tree and retain the local UTF-16 fix.
+accesskit_android = { version = "=0.9.0", path = "vendor/accesskit_android", features = ["embedded-dex"] }
 
 # Activity glue layer
 android-activity = { version = "0.6.1", features = ["native-activity"] }
@@ -124,7 +122,7 @@ android_logger = "0.15"
 
 # wgpu renderer (Vulkan backend on Android)
 # Android uses Cosmic Text and system fonts; font-kit pulls in desktop Fontconfig.
-gpui_wgpu.workspace = true
+gpui_renderer_wgpu.workspace = true
 
 # rustc-hash is required by the PlatformKeyboardMapper trait signature
 rustc-hash = "2"

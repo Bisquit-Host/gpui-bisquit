@@ -11,11 +11,12 @@
 
 [package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 name = "accesskit_android"
-version = "0.7.5"
+version = "0.9.0"
 authors = ["The AccessKit contributors"]
 build = false
+exclude = ["examples"]
 autolib = false
 autobins = false
 autoexamples = false
@@ -31,7 +32,6 @@ keywords = [
 categories = ["gui"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/AccessKit/accesskit"
-resolver = "2"
 
 [features]
 embedded-dex = []
@@ -41,13 +41,15 @@ name = "accesskit_android"
 path = "src/lib.rs"
 
 [dependencies.accesskit]
-version = "0.24.1"
+version = "0.25.1"
 
 [dependencies.accesskit_consumer]
-version = "0.38.0"
+version = "0.39.1"
 
 [dependencies.jni]
 version = "0.21.1"
 
 [dependencies.log]
 version = "0.4.17"
+
+[dev-dependencies]

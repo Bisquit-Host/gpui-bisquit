@@ -10,13 +10,13 @@
 //! AndroidPlatform             (platform.rs)
 //!   ├── AndroidDispatcher     (dispatcher.rs)
 //!   ├── AndroidWindow         (window.rs)
-//!   │     └── gpui_wgpu::WgpuRenderer
+//!   │     └── gpui_renderer_wgpu::WgpuRenderer
 //!   ├── AndroidDisplay        (display.rs)
-//!   ├── gpui_wgpu::CosmicTextSystem
+//!   ├── gpui_renderer_wgpu::CosmicTextSystem
 //!   └── jni                   (jni.rs) — event loop + lifecycle
 //! ```
 //!
-//! GPU rendering and text shaping are delegated to the upstream `gpui_wgpu`
+//! GPU rendering and text shaping are delegated to the upstream `gpui_renderer_wgpu`
 //! crate which provides `WgpuRenderer`, `WgpuContext`, and `CosmicTextSystem`.
 //!
 //! The JNI / ANativeActivity entry-points live in `jni.rs` and are the
@@ -34,7 +34,7 @@
 //! This module depends on the `gpui` crate from the Zed repository for all
 //! core types: `Platform`, `PlatformWindow`, `PlatformDisplay`, `Pixels`,
 //! `DevicePixels`, `Size`, `Point`, `Bounds`, event types, text system traits,
-//! etc.  It also depends on `gpui_wgpu` for the wgpu-based renderer and
+//! etc.  It also depends on `gpui_renderer_wgpu` for the wgpu-based renderer and
 //! cosmic-text system.
 //!
 //! This module is only compiled when `target_os = "android"`.
@@ -161,6 +161,7 @@ pub mod keyboard;
 mod performance_hint;
 pub mod platform;
 pub mod platform_view;
+mod system_font_fallback;
 mod text_input;
 pub mod window;
 
@@ -169,7 +170,7 @@ pub mod window;
 pub use dispatcher::AndroidDispatcher;
 pub use display::AndroidDisplay;
 pub use keyboard::*;
-pub use platform::{AndroidPlatform, SharedPlatform};
+pub use platform::{map_system_font, AndroidPlatform, SharedPlatform};
 pub use window::{AndroidPlatformWindow, AndroidWindow, SafeAreaInsets};
 
 // ── platform entry-point (mirrors gpui_linux::current_platform) ───────────────
