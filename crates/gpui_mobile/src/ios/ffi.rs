@@ -13,7 +13,7 @@
 //! gpui_ios_request_frame(ptr)  // called every CADisplayLink tick; returns whether GPUI wants another
 //! ```
 
-use gpui::{App, AppContext, Application, RequestFrameOptions, WindowOptions};
+use gpui::{App, AppContext, Application, RequestFrameOptions, TaskExt as _, WindowOptions};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -307,6 +307,13 @@ pub extern "C" fn gpui_ios_handle_touch(
 /// the return value. A null `window_ptr` returns `false`: there is no window
 /// to draw, so a pausing host stays paused until it registers a real one.
 ///
+/// The host owns the frame rate. To render at 120 Hz on ProMotion iPhones,
+/// set `preferredFrameRateRange` on the display link (for example
+/// `CAFrameRateRangeMake(60, max, max)` with `max` from
+/// `UIScreen.maximumFramesPerSecond`) and add
+/// `CADisableMinimumFrameDurationOnPhone = YES` to the app's Info.plist;
+/// without the key iPhones are capped at 60 Hz.
+///
 /// The window_ptr should be the value returned by gpui_ios_get_window().
 #[unsafe(no_mangle)]
 pub extern "C" fn gpui_ios_request_frame(window_ptr: *mut c_void) -> bool {
@@ -561,7 +568,6 @@ pub fn run_app() {
             cb(cx);
         } else {
             log::warn!("GPUI iOS: No app callback registered — opening default empty window");
-            use gpui::TaskExt as _;
             cx.open_window(
                 WindowOptions {
                     window_bounds: None,
@@ -569,6 +575,8 @@ pub fn run_app() {
                 },
                 |_, cx| cx.new(|_| gpui::Empty),
             )
+            // `open_window` returns a `Task`; dropping a pending one cancels
+            // the request, so detach it and log a failure.
             .detach_and_log_err(cx);
             cx.activate(true);
         }

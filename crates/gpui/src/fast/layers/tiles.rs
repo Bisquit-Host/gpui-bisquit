@@ -83,10 +83,19 @@ pub(crate) fn tile_hashes(
         .collect()
 }
 
-/// The hash of what the paint operations `operations` (content space,
-/// device pixels) draw, and the tiles they reach, each with that hash: a
-/// virtual list's row, hashed once when it is painted, in one pass.
-///
+pub(crate) fn part_bounds(operations: &[PaintOperation]) -> Option<Bounds<ScaledPixels>> {
+    operations
+        .iter()
+        .filter_map(|operation| {
+            let PaintOperation::Primitive(primitive) = operation else {
+                return None;
+            };
+            let bounds = visible_bounds(primitive);
+            (!bounds.is_empty()).then_some(bounds)
+        })
+        .reduce(|reach, bounds| reach.union(&bounds))
+}
+
 /// Each primitive is hashed with its masks clipped to the part of space it
 /// draws in, outside which they change no pixel: a row painted again with
 /// the part of the content painted around it grown or moved hashes alike.

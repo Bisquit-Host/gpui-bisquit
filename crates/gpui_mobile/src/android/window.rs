@@ -40,7 +40,7 @@ use gpui::{
     RequestFrameOptions, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
     WindowVisibility,
 };
-use gpui_wgpu::{wgpu, GpuContext, WgpuRenderer, WgpuSurfaceConfig};
+use gpui_renderer_wgpu::{wgpu, GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use parking_lot::Mutex;
 use raw_window_handle::{
     AndroidDisplayHandle, AndroidNdkWindowHandle, HasDisplayHandle, HasWindowHandle,
@@ -310,7 +310,7 @@ struct WindowState {
     /// Created once and reused across window re-creations.
     gpu_context: GpuContext,
 
-    /// The wgpu renderer from `gpui_wgpu`.  `None` while the surface is unavailable.
+    /// The wgpu renderer from `gpui_renderer_wgpu`.  `None` while the surface is unavailable.
     renderer: Option<WgpuRenderer>,
 
     /// Cached display geometry.
@@ -434,7 +434,7 @@ impl AndroidWindow {
             height,
             transparent,
         )
-        .context("failed to create gpui_wgpu renderer")?;
+        .context("failed to create gpui_renderer_wgpu renderer")?;
 
         let id = native_window.ptr().as_ptr() as u64;
         let surface_window_addr = native_window.ptr().as_ptr() as usize;
@@ -767,14 +767,14 @@ impl AndroidWindow {
 
     /// Draw `scene` into the window's next frame.
     ///
-    /// Accepts a `gpui::Scene` directly — the `gpui_wgpu::WgpuRenderer`
+    /// Accepts a `gpui::Scene` directly — the `gpui_renderer_wgpu::WgpuRenderer`
     /// natively consumes it without any type bridging.
     ///
     /// No-ops if the renderer is not available (surface lost).
     ///
     /// **Guard against empty scenes**: If the scene contains zero
     /// primitives (no quads, shadows, paths, underlines, or sprites)
-    /// we skip the draw entirely.  The upstream `gpui_wgpu` renderer
+    /// we skip the draw entirely.  The upstream `gpui_renderer_wgpu` renderer
     /// clears the surface to transparent/black before drawing, so
     /// presenting an empty scene produces a visible flash where all
     /// content disappears for one frame.  This commonly happens:
@@ -1423,6 +1423,22 @@ impl HasDisplayHandle for AndroidPlatformWindow {
     }
 }
 
+/// Extract printable text from a `KeyDown` event without shortcut modifiers.
+fn key_down_text(event: &gpui::PlatformInput) -> Option<&str> {
+    let gpui::PlatformInput::KeyDown(key_down) = event else {
+        return None;
+    };
+    let mods = &key_down.keystroke.modifiers;
+    if mods.control || mods.alt || mods.platform || mods.function {
+        return None;
+    }
+    let key_char = key_down.keystroke.key_char.as_deref()?;
+    if key_char.is_empty() || key_char.chars().any(char::is_control) {
+        return None;
+    }
+    Some(key_char)
+}
+
 impl PlatformWindow for AndroidPlatformWindow {
     fn on_display_changed(&self, _callback: Box<dyn FnMut()>) {
         // The fullscreen Activity cannot move between host displays.
@@ -1684,7 +1700,28 @@ impl PlatformWindow for AndroidPlatformWindow {
                     super::text_input::drain(&input_handler, &mut callback);
                     super::text_input::finish_composition(&input_handler);
                 }
-                callback(event)
+                let key_text = key_down_text(&event).map(str::to_owned);
+                let result = callback(event);
+                if result.propagate {
+                    if let Some(text) = key_text {
+                        if input_handler.borrow().is_some() {
+                            super::text_input::finish_composition(&input_handler);
+                            let handler = input_handler.borrow_mut().take();
+                            if let Some(mut handler) = handler {
+                                handler.replace_text_in_range(None, &text);
+                                let mut slot = input_handler.borrow_mut();
+                                if slot.is_none() {
+                                    *slot = Some(handler);
+                                }
+                            }
+                            return DispatchEventResult {
+                                propagate: false,
+                                default_prevented: true,
+                            };
+                        }
+                    }
+                }
+                result
             },
         );
         // Bridge AndroidWindow touch/key callbacks → gpui::PlatformInput.
@@ -1741,6 +1778,7 @@ impl PlatformWindow for AndroidPlatformWindow {
                     position: gpui::point(gpui::px(touch.x / scale), gpui::px(touch.y / scale)),
                     predicted_position: None,
                     force: None,
+                    timestamp: None,
                 };
                 let mut cb = cb.lock();
                 fling_guard.relay(event, &mut next_touch_id, |event| {
@@ -1921,7 +1959,7 @@ impl PlatformWindow for AndroidPlatformWindow {
     }
 
     fn draw(&self, scene: &gpui::Scene) {
-        // gpui_wgpu::WgpuRenderer natively consumes gpui::Scene — no bridging needed.
+        // gpui_renderer_wgpu::WgpuRenderer natively consumes gpui::Scene — no bridging needed.
         log::trace!(
             "AndroidPlatformWindow::draw — {} quads, {} shadows",
             scene.quads.len(),
@@ -2077,7 +2115,7 @@ impl PlatformWindow for AndroidPlatformWindow {
 
 /// A minimal fallback `PlatformAtlas` used only when the renderer is not
 /// available (e.g. before the wgpu surface is created).  Once the
-/// `gpui_wgpu::WgpuRenderer` is initialised, `sprite_atlas()` returns the
+/// `gpui_renderer_wgpu::WgpuRenderer` is initialised, `sprite_atlas()` returns the
 /// real `WgpuAtlas` from the renderer instead.
 struct FallbackAtlas {
     state: Mutex<FallbackAtlasState>,
@@ -2086,6 +2124,9 @@ struct FallbackAtlas {
 struct FallbackAtlasState {
     next_id: u32,
     tiles: HashMap<AtlasKey, AtlasTile>,
+    /// Set when a glyph tile is dropped, so GPUI clears its glyph cache
+    /// (mirrors the real wgpu atlas; see `PlatformAtlas::take_glyphs_invalidated`).
+    glyphs_invalidated: bool,
 }
 
 impl FallbackAtlas {
@@ -2094,6 +2135,7 @@ impl FallbackAtlas {
             state: Mutex::new(FallbackAtlasState {
                 next_id: 1,
                 tiles: HashMap::new(),
+                glyphs_invalidated: false,
             }),
         }
     }
@@ -2139,16 +2181,35 @@ impl PlatformAtlas for FallbackAtlas {
     }
 
     fn remove(&self, key: &AtlasKey) {
-        self.state.lock().tiles.remove(key);
+        let mut state = self.state.lock();
+        if state.tiles.remove(key).is_some() && matches!(key, AtlasKey::Glyph(_)) {
+            state.glyphs_invalidated = true;
+        }
     }
 
     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
-        self.state.lock().tiles.retain(|key, _| !predicate(key));
+        let mut state = self.state.lock();
+        let mut removed_glyph = false;
+        state.tiles.retain(|key, _| {
+            if predicate(key) {
+                removed_glyph |= matches!(key, AtlasKey::Glyph(_));
+                false
+            } else {
+                true
+            }
+        });
+        if removed_glyph {
+            state.glyphs_invalidated = true;
+        }
     }
 
     fn texture_bytes(&self, _texture_id: gpui::AtlasTextureId) -> usize {
-        // The fallback holds tile metadata only.
+        // The fallback only records tile metadata and never keeps pixel data.
         0
+    }
+
+    fn take_glyphs_invalidated(&self) -> bool {
+        std::mem::take(&mut self.state.lock().glyphs_invalidated)
     }
 }
 
@@ -2515,6 +2576,64 @@ mod tests {
         assert_eq!(ids[0], ids[2]);
         assert_ne!(ids[0], ids[3]);
         assert_ne!(ids[1], ids[3]);
+    }
+
+    #[test]
+    fn key_down_text_accepts_printable_and_rejects_controls_or_shortcuts() {
+        let key_down = |key: &str, key_char: Option<&str>, modifiers| {
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke {
+                    modifiers,
+                    key: key.into(),
+                    key_char: key_char.map(Into::into),
+                },
+                is_held: false,
+                prefer_character_input: true,
+            })
+        };
+
+        assert_eq!(
+            key_down_text(&key_down("1", Some("1"), gpui::Modifiers::none())),
+            Some("1")
+        );
+        assert_eq!(
+            key_down_text(&key_down("a", Some("a"), gpui::Modifiers::none())),
+            Some("a")
+        );
+        assert_eq!(
+            key_down_text(&key_down("1", Some("!"), gpui::Modifiers::shift())),
+            Some("!")
+        );
+        assert_eq!(
+            key_down_text(&key_down("å", Some("å"), gpui::Modifiers::none())),
+            Some("å")
+        );
+        assert_eq!(
+            key_down_text(&key_down("c", Some("c"), gpui::Modifiers::control())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&key_down("a", Some("a"), gpui::Modifiers::alt())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&key_down("enter", Some("\n"), gpui::Modifiers::none())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&key_down("backspace", None, gpui::Modifiers::none())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke {
+                    modifiers: gpui::Modifiers::none(),
+                    key: "1".into(),
+                    key_char: Some("1".into()),
+                },
+            })),
+            None
+        );
     }
 }
 

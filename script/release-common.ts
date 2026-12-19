@@ -10,6 +10,7 @@ export interface ReleaseConfig {
   repository: string;
   windows_capture_version: string;
   wgpu_version: string;
+  xim_version: string;
   crates: string[];
 }
 
@@ -40,6 +41,10 @@ export function run(args: string[], capture = false): string {
 
 export function fastName(name: string): string {
   if (name === "gpui") return "gpui-fast";
+  // Upstream renamed its platform and renderer crates (gpui_macos to
+  // gpui_platform_macos, gpui_wgpu to gpui_renderer_wgpu, ...); keep the names
+  // gpui-fast already publishes them under, so dependents need no change.
+  name = name.replace(/^gpui_(platform|renderer)_(?=.)/, "gpui_");
   // Non-gpui crates we patch (scheduler) get the prefix too, never their bare name.
   return (name.startsWith("gpui_") ? name.replace(/^gpui_/, "gpui-fast-") : "gpui-fast-" + name).replaceAll("_", "-");
 }

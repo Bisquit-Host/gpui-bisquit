@@ -15,7 +15,7 @@
 //! thread and posts its events to the UI thread itself.
 //!
 //! Switching the tree off: GPUI rebuilds and pushes the whole tree on every
-//! frame while it is "active", and `accesskit_android` 0.7 never tells it to
+//! frame while it is "active", and `accesskit_android` 0.9 never tells it to
 //! stop (a client disconnecting is not reported to the view). The activity
 //! forwards `AccessibilityManager`'s enabled state instead
 //! ([`clients_changed`]): UiAutomation (`uiautomator dump`, Appium) and screen
@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 struct Shared {
     activation: Mutex<Box<dyn Fn() -> Option<TreeUpdate> + Send + 'static>>,
     deactivation: Mutex<Box<dyn Fn() + Send + 'static>>,
-    /// The adapter has asked for its initial tree. `accesskit_android` 0.7
+    /// The adapter has asked for its initial tree. `accesskit_android` 0.9
     /// stays active from then on, so GPUI is not asked again by a client
     /// connecting later: [`clients_changed`] does that.
     adapter_active: AtomicBool,
@@ -175,7 +175,10 @@ pub(crate) fn install(callbacks: A11yCallbacks) -> Option<InjectingAdapter> {
         Ok(host) if !host.is_null() => host,
         other => {
             let _ = env.exception_clear();
-            log::warn!("a11y: gpuiA11yHost returned no view ({other:?}), accessibility stays off");
+            let text =
+                format!("a11y: gpuiA11yHost returned no view ({other:?}), accessibility stays off");
+            log::warn!("{text}");
+            super::jni::report_jni_error(&text);
             return None;
         }
     };
@@ -210,9 +213,11 @@ pub(crate) fn install(callbacks: A11yCallbacks) -> Option<InjectingAdapter> {
             *lock(&CURRENT) = None;
             // The `unwrap` that panicked left the Java exception pending.
             let detail = describe_pending_exception(&mut env);
-            log::error!(
+            let text = format!(
                 "a11y: AccessKit adapter failed to start, accessibility stays off: {detail}"
             );
+            log::error!("{text}");
+            super::jni::report_jni_error(&text);
             None
         }
     }
