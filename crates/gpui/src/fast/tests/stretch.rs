@@ -1,7 +1,7 @@
 //! `Window::with_vertical_stretch` stretches what is painted inside it once:
 //! the pieces a bordered quad is split into, kept to be inserted together
 //! (in a layer, one by one), and a path, which is stretched before it is
-//! binned into tiles.
+//! binned into tiles, and text normally recorded directly into a layer.
 
 use crate::{
     AppContext as _, BorderStyle, Bounds, Context, IntoElement, PathBuilder, Pixels, Render,
@@ -35,6 +35,15 @@ impl Render for Painted {
                     window.with_vertical_stretch(clip, px(0.), 2., |window| {
                         // In a layer, where the pieces are inserted one by one.
                         window.paint_layer(clip, |window| {
+                            let bounds =
+                                Bounds::new(point(px(10.), px(10.)), size(px(40.), px(20.)))
+                                    .scale(window.scale_factor());
+                            let glyph = super::layers::glyph(bounds);
+                            window.next_frame.scene.insert_layer_text(
+                                glyph,
+                                bounds,
+                                glyph.content_mask.bounds,
+                            );
                             window.paint_quad(quad(
                                 Bounds::new(point(px(10.), px(10.)), size(px(40.), px(20.))),
                                 px(4.),
@@ -63,6 +72,14 @@ fn draw(stretched: bool, read: impl FnOnce(&Scene, f32)) {
         read(&window.rendered_frame.scene, window.scale_factor());
     })
     .unwrap();
+}
+
+#[test]
+fn layer_text_stretches_with_its_row() {
+    draw(true, |scene, factor| {
+        let expected = Bounds::new(point(px(10.), px(20.)), size(px(40.), px(40.))).scale(factor);
+        assert_eq!(scene.monochrome_sprites[0].bounds, expected);
+    });
 }
 
 #[test]
