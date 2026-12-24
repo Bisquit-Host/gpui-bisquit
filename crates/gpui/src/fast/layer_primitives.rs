@@ -87,7 +87,10 @@ impl Scene {
         let Some(&index) = self.layer_stack.last() else {
             return false;
         };
-        if self.fast_purpose == crate::fast::scene::ScenePurpose::RowRecording {
+        // A batched run only translates. Fall back to individual glyphs under stretch.
+        if self.stretch.is_some()
+            || self.fast_purpose == crate::fast::scene::ScenePurpose::RowRecording
+        {
             return false;
         }
         let Some(layer) = self.pending_layers.get_mut(index) else {
@@ -160,6 +163,11 @@ impl Scene {
         bounds: Bounds<ScaledPixels>,
         mask: Bounds<ScaledPixels>,
     ) {
+        if self.stretch.is_some() {
+            // Apply the same transform and clip as the rest of the row.
+            self.insert_primitive(sprite);
+            return;
+        }
         let clipped = bounds.intersect(&mask);
         if clipped.is_empty() {
             return;
