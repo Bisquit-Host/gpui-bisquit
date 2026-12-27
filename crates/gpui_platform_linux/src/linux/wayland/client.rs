@@ -1490,8 +1490,6 @@ impl WaylandConnection {
             };
             let data_source = data_device_manager
                 .create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
-            // Offer image entries under their mime type so other applications
-            // can paste them; upstream only offers text.
             for mime_type in state.clipboard.image_mime_types() {
                 data_source.offer(mime_type.to_string());
             }
@@ -2852,7 +2850,7 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
             zwp_pointer_gesture_pinch_v1::Event::Update { time: _, scale, .. } => {
                 let new_absolute_scale = scale as f32;
                 let previous_scale = state.pinch_scale;
-                let zoom_delta = new_absolute_scale - previous_scale;
+                let zoom_delta = crate::fast::pinch::delta(previous_scale, new_absolute_scale);
                 state.pinch_scale = new_absolute_scale;
 
                 let input = PlatformInput::Pinch(PinchEvent {

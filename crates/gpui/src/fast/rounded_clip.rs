@@ -631,6 +631,65 @@ mod tests {
         assert_ne!(hashes(&original), hashes(&changed));
     }
 
+    /// The window clears a scene and paints it again: its next compile builds
+    /// into the storage the last one left, and draws what a new scene would.
+    #[test]
+    fn compiling_again_reuses_the_last_compiles_storage() {
+        fn paint(scene: &mut Scene) {
+            scene.insert_primitive(quad());
+            record(scene, ClipOperation::Begin(shape()));
+            scene.insert_primitive(quad());
+            record(scene, ClipOperation::End);
+            scene.finish();
+        }
+        let mut scene = Scene::default();
+        paint(&mut scene);
+        let quads = scene.quads.as_ptr();
+        let spare = scene
+            .fast_rounded_clip
+            .spare
+            .as_ref()
+            .unwrap()
+            .quads
+            .as_ptr();
+
+        scene.clear();
+        paint(&mut scene);
+        // The painted and compiled scenes exchange their buffers on each compile.
+        assert_eq!(scene.quads.as_ptr(), spare);
+        assert_eq!(
+            scene
+                .fast_rounded_clip
+                .spare
+                .as_ref()
+                .unwrap()
+                .quads
+                .as_ptr(),
+            quads
+        );
+
+        let mut fresh = Scene::default();
+        paint(&mut fresh);
+        let bounds = |scene: &Scene| -> Vec<_> {
+            scene
+                .quads
+                .iter()
+                .map(|quad| (quad.order, quad.bounds))
+                .collect()
+        };
+        assert_eq!(bounds(&scene), bounds(&fresh));
+        assert_eq!(scene.paint_operations.len(), fresh.paint_operations.len());
+        let frames = |scene: &Scene| -> Vec<_> {
+            scene
+                .layers
+                .frames
+                .iter()
+                .map(|frame| (frame.key, frame.tile_size))
+                .collect()
+        };
+        assert_eq!(frames(&scene), frames(&fresh));
+    }
+
     #[test]
     fn rectangular_replay_does_not_allocate_clip_state() {
         let mut source = Scene::default();

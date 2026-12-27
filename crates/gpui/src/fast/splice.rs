@@ -482,7 +482,7 @@ impl Window {
         }
         // In the order they were accessed, as a view around this one records
         // them: the gaps' as they were laid out, then the ones kept.
-        let element_states: Vec<_> = built
+        let mut element_states: Vec<_> = built
             .iter()
             .flat_map(|gap| gap.element_states.iter().cloned())
             .chain(element_states)
@@ -493,6 +493,12 @@ impl Window {
                 {
                     previous_layout
                 } else {
+                    if kept.capacity() > 2 * kept.len() {
+                        kept.shrink_to_fit();
+                    }
+                    if element_states.capacity() > 2 * element_states.len() {
+                        element_states.shrink_to_fit();
+                    }
                     Rc::new(RetainedLayout {
                         root: previous_layout.root,
                         keys: kept,
@@ -1000,6 +1006,8 @@ impl Window {
                 }
                 let retained = &mut self.next_frame.retained;
                 retained.records.truncate(record_start);
+                // `RetainedSubtrees::push` only inserts the first index for an id and
+                // never overwrites an occupied entry, so surviving records keep theirs.
                 retained.by_id.retain(|_, index| *index < record_start);
                 retained.reused_any = reused_any;
                 self.next_frame.focus = focus;
@@ -1680,14 +1688,16 @@ pub(crate) fn kept_keys<'a>(
     scratch: &mut FxHashSet<u64>,
 ) -> Vec<u64> {
     scratch.clear();
-    let not_in_gaps = |scratch: &mut FxHashSet<u64>, outside: &mut dyn Iterator<Item = u64>| {
-        scratch.extend(gaps.clone().flatten().copied());
-        let kept = outside.filter(|key| !scratch.contains(key)).collect();
-        scratch.clear();
-        kept
-    };
+    let not_in_gaps =
+        |scratch: &mut FxHashSet<u64>, outside: &mut dyn Iterator<Item = u64>, len| {
+            scratch.extend(gaps.clone().flatten().copied());
+            let mut kept = Vec::with_capacity(len);
+            kept.extend(outside.filter(|key| !scratch.contains(key)));
+            scratch.clear();
+            kept
+        };
     let Some(outside) = outside_gaps(keys, gaps.clone()) else {
-        return not_in_gaps(scratch, &mut keys.iter().copied());
+        return not_in_gaps(scratch, &mut keys.iter().copied(), keys.len());
     };
     let outside_len: usize = outside.iter().map(|range| range.len()).sum();
     if outside_len == 0 {
@@ -1699,7 +1709,7 @@ pub(crate) fn kept_keys<'a>(
             .flat_map(|range| keys[range.clone()].iter().copied())
     };
     if keys.len() - outside_len <= outside_len {
-        return not_in_gaps(scratch, &mut outside_keys());
+        return not_in_gaps(scratch, &mut outside_keys(), outside_len);
     }
     scratch.extend(outside_keys());
     for key in gaps.flatten() {
@@ -1708,7 +1718,8 @@ pub(crate) fn kept_keys<'a>(
             break;
         }
     }
-    let kept = outside_keys().filter(|key| scratch.contains(key)).collect();
+    let mut kept = Vec::with_capacity(outside_len);
+    kept.extend(outside_keys().filter(|key| scratch.contains(key)));
     scratch.clear();
     kept
 }
@@ -1734,13 +1745,15 @@ pub(crate) fn kept_element_states<'a>(
     }
     let in_gaps: FxHashSet<&(GlobalElementId, TypeId)> = gaps.flatten().collect();
     let keep = |state: &&(GlobalElementId, TypeId)| !in_gaps.contains(state);
-    match outside {
-        Some(outside) => outside
-            .iter()
-            .flat_map(|range| &element_states[range.clone()])
-            .filter(keep)
-            .cloned()
-            .collect(),
-        None => element_states.iter().filter(keep).cloned().collect(),
+    let mut kept = Vec::new();
+    if let Some(outside) = outside {
+        kept.reserve(outside.iter().map(|range| range.len()).sum());
+        for range in outside {
+            kept.extend(element_states[range].iter().filter(keep).cloned());
+        }
+    } else {
+        kept.reserve(element_states.len());
+        kept.extend(element_states.iter().filter(keep).cloned());
     }
+    kept
 }

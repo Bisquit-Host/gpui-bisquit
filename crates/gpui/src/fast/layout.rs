@@ -613,11 +613,13 @@ impl TaffyLayoutEngine {
     /// [`Self::layouts_unchanged`].
     pub(crate) fn retained_layouts(&self, keys: &[u64]) -> Vec<(LayoutId, taffy::Layout)> {
         let mut layouts = Vec::with_capacity(keys.len());
-        layouts.extend(
-            keys.iter()
-                .filter_map(|key| self.retention.retained.get(key))
-                .filter_map(|node| Some((node.id, *self.taffy.layout(node.id.into()).ok()?))),
-        );
+        for key in keys {
+            if let Some(node) = self.retention.retained.get(key)
+                && let Ok(layout) = self.taffy.layout(node.id.into())
+            {
+                layouts.push((node.id, *layout));
+            }
+        }
         layouts
     }
 

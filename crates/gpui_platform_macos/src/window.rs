@@ -3048,17 +3048,6 @@ fn is_ime_input_source_active(_: MainThreadMarker) -> bool {
     }
 }
 
-fn should_send_printable_key_to_ime(keystroke: &Keystroke) -> bool {
-    keystroke
-        .key_char
-        .as_ref()
-        .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
-        && !keystroke.modifiers.control
-        && !keystroke.modifiers.alt
-        && !keystroke.modifiers.function
-        && !keystroke.modifiers.platform
-}
-
 extern "C" fn handle_key_event(
     this: &AnyObject,
     native_event: *mut AnyObject,
@@ -3119,10 +3108,16 @@ extern "C" fn handle_key_event(
             // multi-stroke keybindings like `jj` from intercepting keys that the IME should compose
             // (e.g. typing 'ji' should produce 'じ', not 'jい'). If the IME doesn't handle the key,
             // it calls `doCommandBySelector:` which routes it back to keybinding matching.
-            // Also exclude Option (alt) so Option/Shift+Option keybindings resolve before
-            // falling back to AppKit text input when a CJK IME input source is active.
             let is_ime_printable_key = !is_composing
-                && should_send_printable_key_to_ime(&key_down_event.keystroke)
+                && key_down_event
+                    .keystroke
+                    .key_char
+                    .as_ref()
+                    .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
+                && !key_down_event.keystroke.modifiers.control
+                && !key_down_event.keystroke.modifiers.function
+                && !key_down_event.keystroke.modifiers.platform
+                && crate::fast::ime_key::ime_sees_key_first(&key_down_event.keystroke)
                 && main_thread_marker().is_some_and(is_ime_input_source_active)
                 && with_input_handler(this, |input_handler| {
                     input_handler.query_prefers_ime_for_printable_keys()
@@ -3134,7 +3129,10 @@ extern "C" fn handle_key_event(
                 || (key_down_event.keystroke.key_char.is_none()
                     && !key_down_event.keystroke.modifiers.control
                     && !key_down_event.keystroke.modifiers.function
-                    && !key_down_event.keystroke.modifiers.platform)
+                    && !key_down_event.keystroke.modifiers.platform
+                    && !crate::fast::ime_key::navigation_key_skips_ime(
+                        &key_down_event.keystroke,
+                    ))
             {
                 {
                     let mut lock = window_state.as_ref().lock();
@@ -4750,38 +4748,5 @@ mod tests {
         let ordinary =
             merge_pending_frame_options(RequestFrameOptions::default(), &mut pending_force_render);
         assert_eq!(ordinary, RequestFrameOptions::default());
-    }
-
-    #[test]
-    fn ime_printable_key_excludes_option_shortcuts() {
-        let plain = Keystroke {
-            modifiers: Modifiers::none(),
-            key: "a".into(),
-            key_char: Some("a".into()),
-        };
-        let shifted = Keystroke {
-            modifiers: Modifiers::shift(),
-            key: "a".into(),
-            key_char: Some("A".into()),
-        };
-        let option_g = Keystroke {
-            modifiers: Modifiers::alt(),
-            key: "g".into(),
-            key_char: Some("©".into()),
-        };
-        let shift_option_o = Keystroke {
-            modifiers: Modifiers {
-                shift: true,
-                alt: true,
-                ..Modifiers::none()
-            },
-            key: "o".into(),
-            key_char: Some("Ø".into()),
-        };
-
-        assert!(should_send_printable_key_to_ime(&plain));
-        assert!(should_send_printable_key_to_ime(&shifted));
-        assert!(!should_send_printable_key_to_ime(&option_g));
-        assert!(!should_send_printable_key_to_ime(&shift_option_o));
     }
 }

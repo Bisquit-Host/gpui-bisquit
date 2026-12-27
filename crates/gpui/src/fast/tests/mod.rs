@@ -36,6 +36,7 @@ mod splice_late_layout;
 mod stretch;
 mod support;
 mod tab_stops;
+mod test_draw_release;
 mod text;
 mod text_shaping;
 mod tooltip;
