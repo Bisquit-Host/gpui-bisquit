@@ -30,9 +30,8 @@ we keep merging upstream changes into. To keep those merges easy:
 - **New files only inside `fast/` or in our own crates** (`crates/gpui_perf`).
 - **Run `script/check-upstream` before committing.** It fails when a change to an
   upstream file is more than a hook.
-- **Never commit to `main` directly; every change goes through a pull
-  request.** Work on a topic branch off `origin/main`, and when the change is
-  ready to merge, push the branch and open a PR.
+- **Push directly to `bisquit`**, this fork's default branch. Only create a
+  branch or open a pull request when the user explicitly asks.
 - **Prefix PR titles with the area they change**, not `gpui:`: `fast:` for
   gpui-fast's own retained layout and performance work, `composition:` for
   window composition (e.g. `composition: route pointer input to the correct

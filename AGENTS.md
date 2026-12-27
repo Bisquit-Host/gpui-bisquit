@@ -19,8 +19,8 @@ before changing anything. In short:
 - **No new public API** — with the one documented exception of
   `fast::dynamic_textures` (see `docs/upstream-sync.md`, rule 5) — and
   `script/check-upstream` must pass.
-- **Changes reach `main` through pull requests** from a topic branch; never
-  commit to `main` directly.
+- **Push directly to `bisquit`**, this fork's default branch. Only create a
+  branch or open a pull request when the user explicitly asks.
 - **Upstream sync commit titles use `chore: Sync GPUI upstream <gpui-commit>`**
   (a zed-industries/gpui commit), for example
   `chore: Sync GPUI upstream 4ad1a2253d`. Do not start them with
